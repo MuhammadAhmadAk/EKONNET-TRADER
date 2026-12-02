@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getUserById, executeWalletTransfer } from "@/lib/dbService";
 import { getSessionPayload } from "@/lib/session";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export const dynamic = "force-dynamic";
 
@@ -89,7 +90,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: `Currency must be one of: ${validCurrencies.join(", ")}` }, { status: 400 });
     }
 
-    const result = await executeWalletTransfer(effectiveSenderId, receiverId, currency as any, amount);
+    const result = await executeWalletTransfer(effectiveSenderId, receiverId, currency as any, amount, getClientMeta(request));
 
     if (!result.success) {
       return NextResponse.json({ error: result.message }, { status: 400 });

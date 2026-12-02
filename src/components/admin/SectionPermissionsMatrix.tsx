@@ -11,6 +11,7 @@ import {
   Layers,
   Users,
   UserCog,
+  UserPlus,
   CheckSquare,
   Square,
 } from "lucide-react";
@@ -86,11 +87,54 @@ export default function SectionPermissionsMatrix({
     return initial;
   });
   const [saving, setSaving] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [newStaffForm, setNewStaffForm] = useState({
+    fullName: "",
+    username: "",
+    email: "",
+    password: "",
+    role: "staff" as "staff" | "management",
+  });
 
-  const managementCount = permissions.filter((p) => p.role === "management").length;
-  const staffCount = permissions.filter((p) => p.role !== "management").length;
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError("");
+    setCreating(true);
+    try {
+      const res = await fetch("/api/admin/permissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newStaffForm),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setCreateError(data.error || "Failed to create account");
+        return;
+      }
+      const updatedList: StaffPermission[] = data.data || [];
+      onUpdatePermissions(updatedList);
+      setShowCreateModal(false);
+      setNewStaffForm({ fullName: "", username: "", email: "", password: "", role: "staff" });
+      showToast(data.message || "Staff account created!");
+      const created = updatedList.find((acc) => acc.staffId === data.createdStaffId);
+      if (created) {
+        openAccountDrawer(created);
+      }
+    } catch {
+      setCreateError("Network error while creating account.");
+    } finally {
+      setCreating(false);
+    }
+  };
 
-  const filteredAccounts = permissions.filter((p) => {
+  const assignableAccounts = permissions.filter((p) => (p.role as string) !== "master_admin");
+  const managementCount = assignableAccounts.filter((p) => p.role === "management").length;
+  const staffCount = assignableAccounts.filter((p) => p.role !== "management").length;
+  const totalTickBoxes = EKONNET_SECTIONS.reduce((sum, sec) => sum + sec.boxes.length, 0);
+
+  const filteredAccounts = assignableAccounts.filter((p) => {
     if (roleFilter === "management") return p.role === "management";
     if (roleFilter === "staff") return p.role !== "management";
     return true;
@@ -212,113 +256,115 @@ export default function SectionPermissionsMatrix({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-[4px] bg-white/[0.02] dark:bg-slate-900/40 border border-slate-200/80 dark:border-white/10 backdrop-blur-xl">
-        <div>
-          <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-[4px] bg-orange-500/10 border border-orange-500/20 text-orange-600 dark:text-orange-400 text-xs font-semibold mb-2">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>EKONNET SECTION-WISE RBAC MATRIX</span>
-          </div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Management &amp; Staff Section-by-Section Permissions
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
-            Assign an entire platform section to one account holder, or split individual tasks inside a section across multiple staff members. Each section has tool-specific tick boxes.
-          </p>
-        </div>
-
-        {/* Role Filter Pills */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-black/40 p-1 rounded-[4px] border border-slate-200 dark:border-white/10">
-          <button
-            onClick={() => setRoleFilter("all")}
-            className={`px-3 py-1.5 rounded-[4px] text-xs font-semibold transition ${
-              roleFilter === "all"
-                ? "bg-orange-500 text-white shadow"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            All ({permissions.length})
-          </button>
-          <button
-            onClick={() => setRoleFilter("management")}
-            className={`px-3 py-1.5 rounded-[4px] text-xs font-semibold transition ${
-              roleFilter === "management"
-                ? "bg-orange-500 text-white shadow"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            Management ({managementCount})
-          </button>
-          <button
-            onClick={() => setRoleFilter("staff")}
-            className={`px-3 py-1.5 rounded-[4px] text-xs font-semibold transition ${
-              roleFilter === "staff"
-                ? "bg-orange-500 text-white shadow"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            Staff ({staffCount})
-          </button>
-        </div>
-      </div>
-
-      {/* 4-Tier Account Hierarchy Metric Cards */}
+    <div className="space-y-4 max-w-7xl mx-auto">
+      {/* 4-Tier Account Hierarchy Metric Cards (Top) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="p-4 rounded-[4px] bg-purple-950/10 dark:bg-purple-950/20 border border-purple-500/20 dark:border-purple-800/30">
-          <span className="text-[10px] text-purple-600 dark:text-purple-400 uppercase font-bold tracking-wider block">
-            Tier 1: Master Admin
-          </span>
-          <div className="text-lg font-black text-slate-900 dark:text-white mt-1">1 Account</div>
-          <span className="text-[11px] text-purple-500 dark:text-purple-300 font-mono">
-            EKON-000001 (Full Control)
-          </span>
+        <div className="p-3.5 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>Tier 1: Master Admin</span>
+            <ShieldCheck className="w-4 h-4 text-purple-500" />
+          </div>
+          <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
+            1 Account
+          </div>
+          <div className="text-[11px] font-mono text-purple-500 font-semibold">
+            EKON-000001 &bull; Full Control
+          </div>
         </div>
-        <div className="p-4 rounded-[4px] bg-orange-500/5 dark:bg-orange-500/10 border border-orange-500/20">
-          <span className="text-[10px] text-orange-600 dark:text-orange-400 uppercase font-bold tracking-wider block">
-            Tier 2: Management
-          </span>
-          <div className="text-lg font-black text-slate-900 dark:text-white mt-1">
+
+        <div className="p-3.5 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>Tier 2: Management</span>
+            <UserCog className="w-4 h-4 text-orange-500" />
+          </div>
+          <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
             {managementCount} Sub-Admins
           </div>
-          <span className="text-[11px] text-orange-600 dark:text-orange-400 font-mono">
-            Section &amp; Staff Delegation
-          </span>
+          <div className="text-[11px] font-mono text-orange-500 font-semibold">
+            Section Delegation
+          </div>
         </div>
-        <div className="p-4 rounded-[4px] bg-cyan-950/10 dark:bg-cyan-950/20 border border-cyan-500/20 dark:border-cyan-800/30">
-          <span className="text-[10px] text-cyan-600 dark:text-cyan-400 uppercase font-bold tracking-wider block">
-            Tier 3: Employee Staff
-          </span>
-          <div className="text-lg font-black text-slate-900 dark:text-white mt-1">
+
+        <div className="p-3.5 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>Tier 3: Employee Staff</span>
+            <Users className="w-4 h-4 text-cyan-500" />
+          </div>
+          <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
             {staffCount} Staff
           </div>
-          <span className="text-[11px] text-cyan-600 dark:text-cyan-300 font-mono">
-            Task-Level Execution
-          </span>
+          <div className="text-[11px] font-mono text-cyan-500 font-semibold">
+            Task Execution
+          </div>
         </div>
-        <div className="p-4 rounded-[4px] bg-emerald-950/10 dark:bg-emerald-950/20 border border-emerald-500/20 dark:border-emerald-800/30">
-          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-bold tracking-wider block">
-            Ekonnet Sections
-          </span>
-          <div className="text-lg font-black text-slate-900 dark:text-white mt-1">
+
+        <div className="p-3.5 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>Ekonnet Sections</span>
+            <Layers className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
             {EKONNET_SECTIONS.length} Sections
           </div>
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-300 font-mono">
-            {registeredUsersCount} Traders Governed
-          </span>
+          <div className="text-[11px] font-mono text-emerald-500 font-semibold">
+            {totalTickBoxes} Task Boxes
+          </div>
         </div>
       </div>
 
       {/* Accounts Table */}
-      <div className="rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>
-            Click any Management or Staff account to open the section-by-section tick-box matrix.
-          </span>
-          <span className="font-mono text-emerald-500 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Live MongoDB Sync
-          </span>
+      <div className="rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+          {/* Lightweight Role Filter Tabs */}
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-black/40 p-0.5 rounded-[4px] border border-slate-200/80 dark:border-white/10">
+            <button
+              onClick={() => setRoleFilter("all")}
+              className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold transition cursor-pointer ${
+                roleFilter === "all"
+                  ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              All ({assignableAccounts.length})
+            </button>
+            <button
+              onClick={() => setRoleFilter("management")}
+              className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold transition cursor-pointer ${
+                roleFilter === "management"
+                  ? "bg-white dark:bg-slate-800 text-orange-600 dark:text-orange-400 shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              Management ({managementCount})
+            </button>
+            <button
+              onClick={() => setRoleFilter("staff")}
+              className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold transition cursor-pointer ${
+                roleFilter === "staff"
+                  ? "bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-400 shadow-sm"
+                  : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              Staff ({staffCount})
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] font-mono text-emerald-500 hidden sm:flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Live Sync
+            </span>
+            <button
+              onClick={() => {
+                setCreateError("");
+                setShowCreateModal(true);
+              }}
+              className="px-3 py-1.5 rounded-[4px] bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white text-[11px] font-semibold transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add Staff</span>
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -420,75 +466,64 @@ export default function SectionPermissionsMatrix({
         </div>
       </div>
 
-      {/* Section-Wise Granular Permissions Drawer / Modal */}
+      {/* Section-Wise Granular Permissions Modal */}
       {selectedAccount && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-[4px] bg-white dark:bg-[#0c1222] border border-slate-200 dark:border-white/10 shadow-2xl text-slate-900 dark:text-white overflow-hidden">
-            {/* Modal Header */}
-            <div className="flex justify-between items-start border-b border-slate-200 dark:border-white/10 p-5 shrink-0">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-bold uppercase ${
-                      selectedAccount.role === "management"
-                        ? "bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30"
-                        : "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30"
-                    }`}
-                  >
-                    <Layers className="w-3 h-3" />
-                    {selectedAccount.role === "management"
-                      ? "Tier 2: Management Account Holder"
-                      : "Tier 3: Employee Staff"}
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-400">
-                    Platform: EKONNET
-                  </span>
-                </div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-[6px] bg-white dark:bg-[#0c1222] border border-slate-200 dark:border-white/10 shadow-2xl text-slate-900 dark:text-white overflow-hidden">
+            {/* Compact Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-4 py-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-bold uppercase shrink-0 ${
+                    selectedAccount.role === "management"
+                      ? "bg-orange-500/15 text-orange-600 dark:text-orange-400"
+                      : "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400"
+                  }`}
+                >
+                  {selectedAccount.role === "management" ? "Management" : "Staff"}
+                </span>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                   {selectedAccount.staffName}
                 </h3>
-                <span className="text-xs text-slate-400 font-mono">
-                  ID: {selectedAccount.staffId} &bull; Last Updated: {selectedAccount.updatedAt}
+                <span className="text-[11px] text-slate-400 font-mono shrink-0">
+                  ({selectedAccount.staffId})
                 </span>
               </div>
 
               <button
                 onClick={() => setSelectedAccount(null)}
-                className="p-1.5 rounded-[4px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition"
+                className="p-1 rounded-[4px] text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Global Controls Bar */}
-            <div className="px-5 py-3 bg-slate-50 dark:bg-black/30 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Tick entire sections or individual tasks within any section:
-                <strong className="ml-2 text-slate-900 dark:text-white font-mono">
-                  {countEnabledBoxes(selectedAccount.sectionPermissions).enabledBoxes} /{" "}
-                  {countEnabledBoxes(selectedAccount.sectionPermissions).totalBoxes} Tasks Enabled
-                </strong>
-              </div>
-              <div className="flex items-center gap-2">
+            {/* Lightweight Controls Bar */}
+            <div className="px-4 py-2 bg-slate-50 dark:bg-black/25 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                <strong>{countEnabledBoxes(selectedAccount.sectionPermissions).enabledBoxes}</strong> /{" "}
+                {countEnabledBoxes(selectedAccount.sectionPermissions).totalBoxes} selected
+              </span>
+              <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => handleSelectAllGlobal(true)}
-                  className="px-2.5 py-1 rounded-[4px] bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[11px] font-semibold transition flex items-center gap-1"
+                  className="px-2 py-1 rounded-[4px] bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium transition flex items-center gap-1"
                 >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  Select All Sections
+                  <CheckSquare className="w-3 h-3" />
+                  All
                 </button>
                 <button
                   onClick={() => handleSelectAllGlobal(false)}
-                  className="px-2.5 py-1 rounded-[4px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[11px] font-semibold transition flex items-center gap-1"
+                  className="px-2 py-1 rounded-[4px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-medium transition flex items-center gap-1"
                 >
-                  <Square className="w-3.5 h-3.5" />
-                  Clear All
+                  <Square className="w-3 h-3" />
+                  Clear
                 </button>
               </div>
             </div>
 
-            {/* Scrollable Section Accordions */}
-            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+            {/* Compact Section List */}
+            <div className="p-3.5 overflow-y-auto space-y-2.5 flex-1">
               {EKONNET_SECTIONS.map((section) => {
                 const secState = selectedAccount.sectionPermissions?.[section.id] || {};
                 const tickedCount = section.boxes.filter((b) => !!secState[b.key]).length;
@@ -498,7 +533,7 @@ export default function SectionPermissionsMatrix({
                 return (
                   <div
                     key={section.id}
-                    className="rounded-[4px] border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden"
+                    className="rounded-[4px] border border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] overflow-hidden"
                   >
                     {/* Section Header */}
                     <div
@@ -508,83 +543,63 @@ export default function SectionPermissionsMatrix({
                           [section.id]: !isExpanded,
                         }))
                       }
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-slate-100/80 dark:bg-white/[0.03] cursor-pointer hover:bg-slate-200/60 dark:hover:bg-white/[0.05] transition"
+                      className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-100/70 dark:bg-white/[0.03] cursor-pointer hover:bg-slate-200/50 dark:hover:bg-white/[0.05] transition"
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
                         {isExpanded ? (
-                          <ChevronUp className="w-4 h-4 text-slate-400" />
+                          <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         ) : (
-                          <ChevronDown className="w-4 h-4 text-slate-400" />
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )}
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-xs text-slate-900 dark:text-white">
-                              {section.name}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded-[4px] bg-slate-200 dark:bg-slate-800 text-[9px] font-mono uppercase text-slate-600 dark:text-slate-300">
-                              {section.category}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {section.description}
-                          </p>
-                        </div>
+                        <span className="font-semibold text-xs text-slate-900 dark:text-white truncate">
+                          {section.name}
+                        </span>
                       </div>
 
                       <div
-                        className="flex items-center gap-2"
+                        className="flex items-center gap-2 shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span
-                          className={`px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-bold ${
-                            tickedCount > 0
-                              ? "bg-orange-500/15 text-orange-600 dark:text-orange-400"
-                              : "bg-slate-200 dark:bg-slate-800 text-slate-500"
-                          }`}
-                        >
-                          {tickedCount} / {section.boxes.length} Ticked
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          {tickedCount}/{section.boxes.length}
                         </span>
                         <button
                           onClick={() => toggleWholeSection(section.id, !allTicked)}
-                          className={`px-2.5 py-1 rounded-[4px] text-[10px] font-bold transition border ${
+                          className={`px-2 py-0.5 rounded-[4px] text-[10px] font-semibold transition ${
                             allTicked
-                              ? "bg-rose-500/10 text-rose-500 border-rose-500/20 hover:bg-rose-500/20"
-                              : "bg-emerald-500/10 text-emerald-500 border-emerald-500/20 hover:bg-emerald-500/20"
+                              ? "text-rose-500 hover:bg-rose-500/10"
+                              : "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
                           }`}
                         >
-                          {allTicked ? "Clear Section" : "Select Whole Section"}
+                          {allTicked ? "Clear" : "Select All"}
                         </button>
                       </div>
                     </div>
 
                     {/* Section Boxes Grid */}
                     {isExpanded && (
-                      <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      <div className="p-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                         {section.boxes.map((box) => {
                           const checked = !!secState[box.key];
                           return (
                             <label
                               key={box.key}
-                              className={`flex items-start space-x-2.5 p-3 rounded-[4px] border cursor-pointer transition ${
+                              title={box.description}
+                              className={`flex items-center gap-2 px-2.5 py-2 rounded-[4px] border cursor-pointer transition ${
                                 checked
-                                  ? "bg-orange-500/10 border-orange-500/40 dark:bg-orange-500/10"
-                                  : "bg-white dark:bg-slate-900/70 border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20"
+                                  ? "bg-orange-500/10 border-orange-500/40 text-slate-900 dark:text-white"
+                                  : "bg-white dark:bg-slate-900/60 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-white/20"
                               }`}
                             >
                               <input
                                 type="checkbox"
                                 checked={checked}
                                 onChange={() => toggleBox(section.id, box.key)}
-                                className="mt-0.5 w-4 h-4 rounded accent-orange-500 cursor-pointer shrink-0"
+                                className="w-3.5 h-3.5 rounded accent-orange-500 cursor-pointer shrink-0"
                               />
-                              <div className="min-w-0">
-                                <span className="font-bold text-xs text-slate-900 dark:text-white block">
-                                  {box.label}
-                                </span>
-                                <span className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight block mt-0.5">
-                                  {box.description}
-                                </span>
-                              </div>
+                              <span className="text-[11px] font-medium truncate">
+                                {box.label}
+                              </span>
                             </label>
                           );
                         })}
@@ -595,28 +610,154 @@ export default function SectionPermissionsMatrix({
               })}
             </div>
 
-            {/* Modal Footer */}
-            <div className="flex justify-between items-center px-5 py-4 border-t border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 shrink-0">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Changes persist to MongoDB &amp; record an immutable audit trail entry
-              </span>
-              <div className="flex gap-2">
+            {/* Compact Footer */}
+            <div className="flex justify-end items-center gap-2 px-4 py-2.5 border-t border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/25 shrink-0">
+              <button
+                onClick={() => setSelectedAccount(null)}
+                className="px-3 py-1.5 rounded-[4px] bg-slate-200 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:opacity-90 transition"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveAccount}
+                disabled={saving}
+                className="px-3.5 py-1.5 rounded-[4px] bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-xs font-semibold text-white transition flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? "Saving..." : "Save"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Create New Staff / Management Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-[4px] bg-white dark:bg-[#0c1222] border border-slate-200 dark:border-white/10 shadow-2xl text-slate-900 dark:text-white overflow-hidden">
+            <div className="flex justify-between items-center border-b border-slate-200 dark:border-white/10 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-orange-500" />
+                <h3 className="text-sm font-bold">Create Staff / Management Account</h3>
+              </div>
+              <button
+                onClick={() => setShowCreateModal(false)}
+                className="p-1 rounded-[4px] text-slate-400 hover:text-slate-900 dark:hover:text-white transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateStaff} className="p-5 space-y-3.5 text-xs">
+              {createError && (
+                <div className="p-2.5 rounded-[4px] bg-rose-500/10 border border-rose-500/30 text-rose-500 text-[11px]">
+                  {createError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Account Tier
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewStaffForm((prev) => ({ ...prev, role: "staff" }))}
+                    className={`py-2 px-3 rounded-[4px] border text-xs font-bold transition ${
+                      newStaffForm.role === "staff"
+                        ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-400"
+                        : "bg-slate-50 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-500"
+                    }`}
+                  >
+                    Tier 3: Staff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewStaffForm((prev) => ({ ...prev, role: "management" }))}
+                    className={`py-2 px-3 rounded-[4px] border text-xs font-bold transition ${
+                      newStaffForm.role === "management"
+                        ? "bg-orange-500/15 border-orange-500/40 text-orange-600 dark:text-orange-400"
+                        : "bg-slate-50 dark:bg-black/30 border-slate-200 dark:border-white/10 text-slate-500"
+                    }`}
+                  >
+                    Tier 2: Management
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newStaffForm.fullName}
+                  onChange={(e) => setNewStaffForm((prev) => ({ ...prev, fullName: e.target.value }))}
+                  placeholder="e.g. Usman Tariq"
+                  className="w-full px-3 py-2 rounded-[4px] bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Admin Login Username
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newStaffForm.username}
+                  onChange={(e) => setNewStaffForm((prev) => ({ ...prev, username: e.target.value }))}
+                  placeholder="e.g. usman.staff"
+                  className="w-full px-3 py-2 rounded-[4px] bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Work Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={newStaffForm.email}
+                  onChange={(e) => setNewStaffForm((prev) => ({ ...prev, email: e.target.value }))}
+                  placeholder="e.g. usman@ekonnet.com"
+                  className="w-full px-3 py-2 rounded-[4px] bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Initial Password (min 6 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newStaffForm.password}
+                  onChange={(e) => setNewStaffForm((prev) => ({ ...prev, password: e.target.value }))}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 rounded-[4px] bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
                 <button
-                  onClick={() => setSelectedAccount(null)}
-                  className="px-4 py-2 rounded-[4px] bg-slate-200 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:opacity-90 transition"
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 rounded-[4px] bg-slate-200 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-300"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={handleSaveAccount}
-                  disabled={saving}
-                  className="px-5 py-2 rounded-[4px] bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-xs font-bold text-white shadow-lg shadow-orange-500/25 transition flex items-center space-x-1.5 disabled:opacity-60"
+                  type="submit"
+                  disabled={creating}
+                  className="px-4 py-2 rounded-[4px] bg-gradient-to-r from-orange-500 to-rose-500 text-white font-bold disabled:opacity-60"
                 >
-                  <Save className="w-4 h-4" />
-                  <span>{saving ? "Saving..." : "Save Section Permissions"}</span>
+                  {creating ? "Creating..." : "Create & Assign Tasks"}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

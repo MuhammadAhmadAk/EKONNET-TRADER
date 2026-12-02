@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserById, updateUser, createAuditLog } from "@/lib/dbService";
 import { signAuthToken, AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/jwt";
 import { comparePassword, hashPassword } from "@/lib/password";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export async function POST(request: Request) {
   try {
@@ -84,6 +85,7 @@ export async function POST(request: Request) {
       });
 
       // Audit failed attempt
+      const meta = getClientMeta(request);
       await createAuditLog({
         userId: user.id,
         userName: user.username,
@@ -92,8 +94,8 @@ export async function POST(request: Request) {
         description: willLock 
           ? "3 consecutive failed attempts reached. Account locked for 30 minutes." 
           : `Failed login attempt ${attempts} of 3.`,
-        ipAddress: "82.165.10.77",
-        location: "Security Edge",
+        ipAddress: meta.ip,
+        location: `Security Edge · ${meta.country}`,
         status: "FAILED"
       });
 
@@ -138,14 +140,15 @@ export async function POST(request: Request) {
     });
 
     // Record successful login audit asynchronously (non-blocking for ultra-fast login response)
+    const successMeta = getClientMeta(request);
     createAuditLog({
       userId: user.id,
       userName: user.username,
       role: user.role,
       actionType: "LOGIN",
       description: `User authenticated successfully with role ${user.role} (JWT Issued)`,
-      ipAddress: "82.165.10.77",
-      location: "Verified Sovereign Node",
+      ipAddress: successMeta.ip,
+      location: `Verified Sovereign Node · ${successMeta.country}`,
       status: "SUCCESS"
     }).catch((err) => console.error("Audit log error:", err));
 

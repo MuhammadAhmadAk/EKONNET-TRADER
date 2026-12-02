@@ -42,7 +42,7 @@ export default function UserRegisterModal({
   const [dob, setDob] = useState("2000-01-01");
   const [country, setCountry] = useState("United States");
   const [city, setCity] = useState("New York");
-  const [agreedTerms, setAgreedTerms] = useState(true);
+  const [agreedTerms, setAgreedTerms] = useState(false);
 
   const [age, setAge] = useState(26);
   const [errorMessage, setErrorMessage] = useState("");
@@ -112,7 +112,7 @@ export default function UserRegisterModal({
           phones: phone ? [phone.trim()] : [],
           country: country.trim(),
           city: city.trim() || "Default",
-          agreedTerms: true,
+          agreedTerms,
           packageTier: "Free"
         })
       });

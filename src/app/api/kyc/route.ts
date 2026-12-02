@@ -1,24 +1,21 @@
 import { NextResponse } from "next/server";
 import { getUsers, updateUser, createAuditLog } from "@/lib/dbService";
-import { getSessionPayload, requireAdminSession } from "@/lib/session";
+import { getSessionPayload } from "@/lib/session";
+import { requireAdminPermission, sanitizeUserForClient } from "@/lib/permissionsServer";
+import { getClientMeta, formatAuditLocation } from "@/lib/requestMeta";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  try {
-    const admin = await requireAdminSession();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Administrative clearance required to access KYC records." },
-        { status: 403 }
-      );
-    }
+  const auth = await requireAdminPermission("kyc_compliance", "view_kyc_docs");
+  if (!auth.ok) return auth.response;
 
+  try {
     const users = await getUsers();
     const pending = users.filter(u => u.kycStatus === "pending" || u.kycStatus === "unverified");
     return NextResponse.json({
       success: true,
-      data: pending
+      data: pending.map(sanitizeUserForClient)
     });
   } catch (error) {
     return NextResponse.json({ error: "Failed to fetch KYC dossier queue" }, { status: 500 });
@@ -79,14 +76,15 @@ export async function POST(request: Request) {
 
     await updateUser(userId, updatePayload);
 
+    const meta = getClientMeta(request);
     await createAuditLog({
       userId,
       userName: fullName || session.fullName || session.username,
       role: "user",
       actionType: "KYC_REVIEW",
       description: `User submitted 4-step KYC dossier (${documentType.toUpperCase()}) with live selfie via mobile/browser portal.`,
-      ipAddress: "Client Mobile/Web",
-      location: residentialAddress || "Verified Location",
+      ipAddress: meta.ip,
+      location: formatAuditLocation(meta.country, "User Web Portal"),
       status: "SUCCESS"
     });
 
@@ -101,14 +99,6 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const admin = await requireAdminSession();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Forbidden: Administrative compliance privileges required to review KYC." },
-        { status: 403 }
-      );
-    }
-
     const body = await request.json();
     const { userId, action, reason = "" } = body;
 
@@ -116,23 +106,30 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "userId and action ('approve' | 'reject') are required" }, { status: 400 });
     }
 
+    const auth = await requireAdminPermission(
+      "kyc_compliance",
+      action === "approve" ? "approve_kyc" : "reject_kyc"
+    );
+    if (!auth.ok) return auth.response;
+
     const newStatus = action === "approve" ? "approved" : "rejected";
-    const staffId = admin.userId;
-    const staffName = admin.fullName || admin.username || "Compliance Officer";
+    const staffId = auth.session.userId;
+    const staffName = auth.session.fullName || auth.session.username || "Compliance Officer";
 
     await updateUser(userId, {
       kycStatus: newStatus,
       kycNoteVerified: newStatus === "approved"
     });
 
+    const meta = getClientMeta(request);
     await createAuditLog({
       userId: staffId,
       userName: staffName,
-      role: admin.role,
+      role: auth.session.role,
       actionType: "KYC_REVIEW",
       description: `Staff ${staffName} (${staffId}) set KYC status for user ${userId} to ${newStatus.toUpperCase()}.${reason ? " Note: " + reason : ""}`,
-      ipAddress: "82.165.10.77",
-      location: "Admin Compliance Desk",
+      ipAddress: meta.ip,
+      location: `Admin Compliance Desk · ${meta.country}`,
       status: "SUCCESS"
     });
 

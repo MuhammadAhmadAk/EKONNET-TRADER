@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/jwt";
 import { createAuditLog } from "@/lib/dbService";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export const dynamic = "force-dynamic";
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
     const cookieStore = cookies();
     const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
@@ -13,14 +14,15 @@ export async function POST() {
     if (token) {
       const payload = await verifyAuthToken(token);
       if (payload) {
+        const meta = getClientMeta(request);
         await createAuditLog({
           userId: payload.userId,
           userName: payload.username,
           role: payload.role,
           actionType: "LOGIN",
           description: `User logged out cleanly from session`,
-          ipAddress: "82.165.10.77",
-          location: "Verified Sovereign Node",
+          ipAddress: meta.ip,
+          location: `Verified Sovereign Node · ${meta.country}`,
           status: "SUCCESS"
         });
       }

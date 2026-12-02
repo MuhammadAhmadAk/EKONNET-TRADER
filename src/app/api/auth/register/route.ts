@@ -4,6 +4,7 @@ import { createUser, getUserById, createAuditLog } from "@/lib/dbService";
 import { User } from "@/lib/types";
 import { signAuthToken, AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/jwt";
 import { hashPassword } from "@/lib/password";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export async function POST(request: Request) {
   try {
@@ -92,14 +93,15 @@ export async function POST(request: Request) {
     await createUser(newUser);
 
     // Audit registration
+    const regMeta = getClientMeta(request);
     await createAuditLog({
       userId: newUser.id,
       userName: newUser.username,
       role: "user",
       actionType: "LOGIN",
       description: `New user account created with 18+ age verification (${age} yrs) [JWT Issued]`,
-      ipAddress: "82.165.10.77",
-      location: `${city}, ${country}`,
+      ipAddress: regMeta.ip,
+      location: `${city}, ${country} · ${regMeta.country}`,
       status: "SUCCESS"
     });
 

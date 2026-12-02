@@ -106,7 +106,11 @@ export async function getPendingDeposits(): Promise<DepositRequestRecord[]> {
   return memoryDeposits;
 }
 
-export async function approveDeposit(depositId: string, staffName: string): Promise<{ success: boolean; message: string }> {
+export async function approveDeposit(
+  depositId: string,
+  staffName: string,
+  auditMeta?: { ip: string; country: string }
+): Promise<{ success: boolean; message: string }> {
   const deposits = await getPendingDeposits();
   const dep = deposits.find(d => d.id === depositId);
   if (!dep) {
@@ -175,8 +179,8 @@ export async function approveDeposit(depositId: string, staffName: string): Prom
           role: "user",
           actionType: "DEPOSIT_APPROVED",
           description: `Credited ${creditAmount} ${curr} via ${dep.paymentRail}. Approved by ${staffName}.`,
-          ipAddress: "82.165.10.77",
-          location: "Central Treasury Node",
+          ipAddress: auditMeta?.ip || "Unknown",
+          location: `Central Treasury Node · ${auditMeta?.country || "Unknown"}`,
           status: "SUCCESS",
           timestamp: now,
         });

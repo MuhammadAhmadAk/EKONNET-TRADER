@@ -1,8 +1,18 @@
 import { NextResponse } from "next/server";
+import { getSessionPayload, getAdminSessionPayload } from "@/lib/session";
 
+export const runtime = "nodejs";
 export const maxDuration = 30; // 30 seconds max duration
 
 export async function POST(request: Request) {
+  const session = (await getSessionPayload()) || (await getAdminSessionPayload());
+  if (!session) {
+    return NextResponse.json(
+      { error: "Unauthorized: An authenticated session is required to run document analysis." },
+      { status: 401 }
+    );
+  }
+
   try {
     const body = await request.json();
     const { mode = "document", image, documentType = "smart_cnic", side = "front" } = body;

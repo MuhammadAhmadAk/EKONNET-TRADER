@@ -1,19 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { approveDeposit } from "@/lib/services/ledgerService";
-import { requireAdminSession } from "@/lib/session";
+import { requireAdminPermission } from "@/lib/permissionsServer";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
-  try {
-    const adminSession = await requireAdminSession();
-    if (!adminSession) {
-      return NextResponse.json(
-        { error: "Forbidden: Administrative authentication required to approve clearing slips." },
-        { status: 403 }
-      );
-    }
+  const auth = await requireAdminPermission("payments_deposits", "approve_credit_wallet");
+  if (!auth.ok) return auth.response;
 
+  try {
     const body = await req.json();
     const { depositId } = body;
 
@@ -24,8 +20,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const staffDisplayName = adminSession.fullName || adminSession.username || "Compliance Officer";
-    const result = await approveDeposit(depositId, staffDisplayName);
+    const staffDisplayName = auth.session.fullName || auth.session.username || "Compliance Officer";
+    const result = await approveDeposit(depositId, staffDisplayName, getClientMeta(req));
 
     if (!result.success) {
       return NextResponse.json(

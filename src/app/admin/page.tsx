@@ -264,7 +264,125 @@ export default function AdminPortalPage() {
   const [tickets, setTickets] = useState<SupportTicket[]>(MOCK_SUPPORT_TICKETS);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(MOCK_AUDIT_LOGS);
   const [permissions, setPermissions] = useState<StaffPermission[]>(MOCK_STAFF_PERMISSIONS);
+  const [permissionsLoaded, setPermissionsLoaded] = useState(false);
   const [selectedStaffForModal, setSelectedStaffForModal] = useState<StaffPermission | null>(null);
+
+  const isMasterAdmin = currentAdmin?.role === "master_admin";
+  const myPermission = React.useMemo(
+    () => permissions.find((p) => p.staffId === currentAdmin?.id),
+    [permissions, currentAdmin?.id]
+  );
+
+  const hasSectionBox = React.useCallback(
+    (sectionId: string, boxKey: string): boolean => {
+      if (isMasterAdmin) return true;
+      if (!myPermission) return false;
+      if (myPermission.sectionPermissions?.[sectionId]) {
+        return !!myPermission.sectionPermissions[sectionId][boxKey];
+      }
+      // Fallback for legacy boolean permissions
+      if (sectionId === "users_governance" && boxKey === "view_profiles") return !!myPermission.canViewUsers;
+      if (sectionId === "users_governance" && boxKey === "freeze_accounts") return !!myPermission.canFreezeAccounts;
+      if (sectionId === "users_governance" && boxKey === "write_internal_notes") return !!myPermission.canWriteInternalNotes;
+      if (sectionId === "kyc_compliance" && (boxKey === "approve_kyc" || boxKey === "view_kyc_docs")) return !!myPermission.canApproveKYC;
+      if (sectionId === "payments_deposits" && boxKey === "execute_reimbursements") return !!myPermission.canExecuteReimbursements;
+      if (sectionId === "support_desk" && boxKey === "access_live_chat") return !!myPermission.canAccessLiveChat;
+      if (sectionId === "support_desk" && boxKey === "manage_tickets") return !!myPermission.canManageTickets;
+      if (sectionId === "security_audit" && boxKey === "view_audit_logs") return !!myPermission.canViewAuditLogs;
+      return false;
+    },
+    [isMasterAdmin, myPermission]
+  );
+
+  const hasAnyBoxInSection = React.useCallback(
+    (sectionId: string): boolean => {
+      if (isMasterAdmin) return true;
+      const sec = myPermission?.sectionPermissions?.[sectionId];
+      if (sec) return Object.values(sec).some(Boolean);
+      if (!myPermission) return false;
+      if (sectionId === "users_governance") return !!(myPermission.canViewUsers || myPermission.canFreezeAccounts || myPermission.canWriteInternalNotes);
+      if (sectionId === "kyc_compliance") return !!myPermission.canApproveKYC;
+      if (sectionId === "payments_deposits") return !!myPermission.canExecuteReimbursements;
+      if (sectionId === "support_desk") return !!(myPermission.canManageTickets || myPermission.canAccessLiveChat);
+      if (sectionId === "security_audit") return !!myPermission.canViewAuditLogs;
+      return false;
+    },
+    [isMasterAdmin, myPermission]
+  );
+
+  const canAccessNav = React.useCallback(
+    (nav: NavKey): boolean => {
+      if (isMasterAdmin) return true;
+      switch (nav) {
+        case "overview":
+          return false;
+        case "deposits":
+          return hasAnyBoxInSection("payments_deposits");
+        case "kyc":
+          return hasAnyBoxInSection("kyc_compliance");
+        case "users":
+          return (
+            hasSectionBox("users_governance", "view_profiles") ||
+            hasSectionBox("users_governance", "freeze_accounts") ||
+            hasSectionBox("users_governance", "reset_2fa") ||
+            hasSectionBox("users_governance", "write_internal_notes")
+          );
+        case "reserves":
+          return (
+            hasSectionBox("payments_deposits", "execute_reimbursements") ||
+            hasSectionBox("crypto_trading", "execute_direct_settlement")
+          );
+        case "tickets":
+          return hasAnyBoxInSection("support_desk");
+        case "permissions":
+          return hasSectionBox("users_governance", "delegate_staff_tasks");
+        case "audit":
+          return (
+            hasSectionBox("security_audit", "view_audit_logs") ||
+            hasSectionBox("security_audit", "export_compliance_reports")
+          );
+        case "telemetry":
+          return hasSectionBox("security_audit", "manage_system_status");
+        case "settings":
+          return (
+            hasSectionBox("security_audit", "manage_system_status") ||
+            hasSectionBox("crypto_trading", "toggle_module_maintenance") ||
+            hasSectionBox("forex_trading", "toggle_module_maintenance") ||
+            hasSectionBox("shares_trading", "toggle_module_maintenance")
+          );
+        case "backups":
+          return false;
+        default:
+          return false;
+      }
+    },
+    [isMasterAdmin, hasAnyBoxInSection, hasSectionBox]
+  );
+
+  const allowedNavs = React.useMemo<NavKey[]>(() => {
+    const order: NavKey[] = [
+      "overview",
+      "deposits",
+      "kyc",
+      "users",
+      "reserves",
+      "tickets",
+      "permissions",
+      "audit",
+      "telemetry",
+      "settings",
+      "backups",
+    ];
+    return order.filter((n) => canAccessNav(n));
+  }, [canAccessNav]);
+
+  useEffect(() => {
+    if (!isAuthChecking && permissionsLoaded && currentAdmin && !isMasterAdmin) {
+      if (!canAccessNav(activeNav) && allowedNavs.length > 0) {
+        setActiveNav(allowedNavs[0]);
+      }
+    }
+  }, [isAuthChecking, permissionsLoaded, currentAdmin, isMasterAdmin, activeNav, canAccessNav, allowedNavs]);
 
   // Live cluster data fetch
   React.useEffect(() => {
@@ -280,6 +398,8 @@ export default function AdminPortalPage() {
         if (aRes?.data?.length) setAuditLogs(aRes.data);
       } catch (e) {
         console.warn("API cluster data fallback", e);
+      } finally {
+        setPermissionsLoaded(true);
       }
     }
     loadClusterData();
@@ -570,7 +690,9 @@ export default function AdminPortalPage() {
               {sidebarOpen && (
                 <div className="truncate">
                   <div className="font-extrabold text-sm tracking-tight text-slate-900 dark:text-white flex items-center gap-1.5">
-                    Ekonnet <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">Root</span>
+                    Ekonnet <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+                      {isMasterAdmin ? "Root" : currentAdmin?.role === "management" ? "Mgmt" : "Staff"}
+                    </span>
                   </div>
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">v1.0.0 &bull; Cluster OK</span>
                 </div>
@@ -589,6 +711,7 @@ export default function AdminPortalPage() {
           {/* Sidebar Nav Links - Clean Flat Direct List (No Sections) */}
           <div className="px-2.5 py-3 space-y-1 overflow-y-auto max-h-[calc(100vh-140px)] no-scrollbar">
             {/* 1. Dashboard Overview */}
+            {canAccessNav("overview") && (
             <button
               onClick={() => setActiveNav("overview")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -601,8 +724,10 @@ export default function AdminPortalPage() {
               <LayoutDashboard className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Executive Overview</span>}
             </button>
+            )}
 
             {/* 2. Deposits & Clearing */}
+            {canAccessNav("deposits") && (
             <button
               onClick={() => {
                 setActiveNav("deposits");
@@ -625,8 +750,10 @@ export default function AdminPortalPage() {
                 </span>
               )}
             </button>
+            )}
 
             {/* 3. KYC Dossiers Review */}
+            {canAccessNav("kyc") && (
             <button
               onClick={() => setActiveNav("kyc")}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -646,8 +773,10 @@ export default function AdminPortalPage() {
                 </span>
               )}
             </button>
+            )}
 
             {/* 4. User Accounts & RBAC */}
+            {canAccessNav("users") && (
             <button
               onClick={() => setActiveNav("users")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -660,8 +789,10 @@ export default function AdminPortalPage() {
               <Users className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Trader Accounts</span>}
             </button>
+            )}
 
             {/* 5. 5 Base Pairs Reserves */}
+            {canAccessNav("reserves") && (
             <button
               onClick={() => setActiveNav("reserves")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -674,8 +805,10 @@ export default function AdminPortalPage() {
               <Coins className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Treasury &amp; Reserves</span>}
             </button>
+            )}
 
             {/* 6. Gorelo AI Tickets */}
+            {canAccessNav("tickets") && (
             <button
               onClick={() => setActiveNav("tickets")}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -695,8 +828,10 @@ export default function AdminPortalPage() {
                 </span>
               )}
             </button>
+            )}
 
             {/* 7. Staff Matrix */}
+            {canAccessNav("permissions") && (
             <button
               onClick={() => setActiveNav("permissions")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -709,8 +844,10 @@ export default function AdminPortalPage() {
               <ShieldCheck className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Staff Matrix</span>}
             </button>
+            )}
 
             {/* 8. Audit Trail */}
+            {canAccessNav("audit") && (
             <button
               onClick={() => setActiveNav("audit")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -723,8 +860,10 @@ export default function AdminPortalPage() {
               <Database className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Audit Trail</span>}
             </button>
+            )}
 
             {/* 9. Live Telemetry */}
+            {canAccessNav("telemetry") && (
             <button
               onClick={() => setActiveNav("telemetry")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -737,8 +876,10 @@ export default function AdminPortalPage() {
               <Cpu className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Node &amp; Cluster Telemetry</span>}
             </button>
+            )}
 
             {/* 10. Platform Settings & Freeze */}
+            {canAccessNav("settings") && (
             <button
               onClick={() => setActiveNav("settings")}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-[4px] text-xs font-semibold transition cursor-pointer ${
@@ -751,8 +892,10 @@ export default function AdminPortalPage() {
               <Settings className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Platform Outage Controls</span>}
             </button>
+            )}
 
             {/* 11. Real-Time Read-Only Backup Monitor (Bottom) */}
+            {canAccessNav("backups") && (
             <button
               onClick={() => {
                 setActiveNav("backups");
@@ -763,7 +906,7 @@ export default function AdminPortalPage() {
                   ? "bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-sm font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5"
               }`}
-              title="Daily & 15-Min DB Backup Monitor (Read-Only)"
+              title="Daily DB & Files Backup Monitor (Read-Only)"
             >
               <div className="flex items-center gap-3 truncate">
                 <HardDrive className="w-4 h-4 shrink-0" />
@@ -779,6 +922,7 @@ export default function AdminPortalPage() {
                 )
               )}
             </button>
+            )}
           </div>
         </div>
 
@@ -886,11 +1030,22 @@ export default function AdminPortalPage() {
 
         {/* Main Workspace Body */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 sm:space-y-5">
-          
+          {!isMasterAdmin && permissionsLoaded && allowedNavs.length === 0 && (
+            <div className="max-w-xl mx-auto mt-12 p-8 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 text-center space-y-3 shadow-sm">
+              <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                No Sections Assigned Yet
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Your {currentAdmin?.role === "management" ? "Management" : "Staff"} account ({currentAdmin?.id}) currently has 0 ticked section permissions. Ask Master Admin to assign sections in the Staff Matrix.
+              </p>
+            </div>
+          )}
+
           {/* ========================================================================= */}
           {/* TAB 1: EXECUTIVE OVERVIEW DASHBOARD (TRADING & BUSINESS PRIORITIZED) */}
           {/* ========================================================================= */}
-          {activeNav === "overview" && (
+          {activeNav === "overview" && canAccessNav("overview") && (
             <div className="space-y-6 max-w-7xl mx-auto">
               {/* Stat Cards Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1845,7 +2000,7 @@ export default function AdminPortalPage() {
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Live telemetry for 15-minute MongoDB + MariaDB snapshots, daily encrypted archives, SHA-256 verification, and storage health. Vault stays strictly root-locked (`0700`).
+                    Live telemetry for daily (24h) MongoDB + MariaDB snapshots, daily encrypted archives, SHA-256 verification, and storage health. Vault stays strictly root-locked (`0700`).
                   </p>
                 </div>
 
@@ -1885,14 +2040,14 @@ export default function AdminPortalPage() {
                 <>
                   {/* 4 Compact Tier Summary Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {/* 15-Min DB Snapshots */}
+                    {/* Daily DB Snapshots (24h) */}
                     <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1.5">
                       <div className="flex justify-between items-center text-[11px] text-slate-400">
-                        <span>15-Min DB Snapshots</span>
+                        <span>Daily DB Backups (24h)</span>
                         <Database className="w-4 h-4 text-orange-500" />
                       </div>
                       <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                        {backupData.tiers?.db_15m?.count ?? 0} / {backupData.tiers?.db_15m?.retention_max ?? 96}
+                        {backupData.tiers?.db_15m?.count ?? 0} / {backupData.tiers?.db_15m?.retention_max ?? 30}
                       </div>
                       <div className="text-[11px] font-mono text-emerald-500 font-semibold">
                         24h Runs: {backupData.tiers?.db_15m?.last_24h_count ?? 0} &bull; {((backupData.tiers?.db_15m?.latest_size_bytes ?? 0) / 1024).toFixed(0)} KB
@@ -1960,7 +2115,7 @@ export default function AdminPortalPage() {
                       <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/5 pb-2">
                         <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <Database className="w-3.5 h-3.5 text-orange-500" />
-                          <span>Protected Databases (15-Minute Consistent Snapshots)</span>
+                          <span>Protected Databases (Daily 24h Consistent Snapshots)</span>
                         </span>
                         <span className="text-[10px] font-mono text-slate-400">
                           {backupLastSync ? `UI Synced: ${backupLastSync}` : ""}

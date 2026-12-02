@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPendingDeposits } from "@/lib/services/ledgerService";
 import { getSessionPayload } from "@/lib/session";
+import { requireAdminPermission } from "@/lib/permissionsServer";
 
 export const dynamic = "force-dynamic";
 
@@ -14,12 +15,17 @@ export async function GET() {
       );
     }
 
-    const allPending = await getPendingDeposits();
-
     const isAdmin =
       session.role === "master_admin" ||
       session.role === "management" ||
       session.role === "staff";
+
+    if (isAdmin) {
+      const auth = await requireAdminPermission("payments_deposits", "view_deposits");
+      if (!auth.ok) return auth.response;
+    }
+
+    const allPending = await getPendingDeposits();
 
     // Admins see all pending deposits across the platform
     // Regular traders see only their own pending deposit slips

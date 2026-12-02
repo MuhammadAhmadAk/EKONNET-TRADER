@@ -1,45 +1,16 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { promises as fs } from "fs";
-import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { requireAdminPermission } from "@/lib/permissionsServer";
 
 export const dynamic = "force-dynamic";
 
 const STATUS_FEED_PATH = "/var/backups/ekonnet_status_feed/status.json";
 
 export async function GET() {
+  const auth = await requireAdminPermission("security_audit", "view_audit_logs");
+  if (!auth.ok) return auth.response;
+
   try {
-    const cookieStore = cookies();
-    const token =
-      cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value ||
-      cookieStore.get(AUTH_COOKIE_NAME)?.value;
-
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized: Admin session required" },
-        { status: 401 }
-      );
-    }
-
-    const payload = await verifyAuthToken(token);
-    if (!payload || !payload.userId) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized: Invalid admin session" },
-        { status: 401 }
-      );
-    }
-
-    if (
-      payload.role !== "master_admin" &&
-      payload.role !== "management" &&
-      payload.role !== "staff"
-    ) {
-      return NextResponse.json(
-        { success: false, error: "Forbidden: Administrative role required" },
-        { status: 403 }
-      );
-    }
-
     try {
       const raw = await fs.readFile(STATUS_FEED_PATH, "utf-8");
       const parsed = JSON.parse(raw);

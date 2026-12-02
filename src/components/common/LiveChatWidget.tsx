@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
 import { 
   MessageSquare, 
   X, 
@@ -27,6 +28,7 @@ interface ChatMessage {
 const PROFANITY_WORDS = ["scam", "fraud", "idiot", "stupid", "bastard", "bitch", "fuck", "shit"];
 
 export default function LiveChatWidget() {
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -93,6 +95,10 @@ export default function LiveChatWidget() {
       setIsOpen(false);
     }, 1800);
   };
+
+  if (pathname?.startsWith("/admin")) {
+    return null;
+  }
 
   return (
     <>

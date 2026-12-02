@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSettlementOffers, createSettlementOffer, advanceSettlementState, createAuditLog } from "@/lib/dbService";
 import { getSessionPayload } from "@/lib/session";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export const dynamic = "force-dynamic";
 
@@ -56,14 +57,15 @@ export async function POST(request: Request) {
       paymentRail
     });
 
+    const meta = getClientMeta(request);
     await createAuditLog({
       userId: creatorId,
       userName: creatorName,
       role: session.role,
       actionType: "SETTLEMENT",
       description: `Offer created: ${offerType} ${amount} ${cryptoSymbol} at ${pricePerUnit} USD via ${paymentRail}`,
-      ipAddress: "82.165.10.77",
-      location: "Direct Clearing P2P Desk",
+      ipAddress: meta.ip,
+      location: `Direct Clearing P2P Desk · ${meta.country}`,
       status: "SUCCESS"
     });
 
@@ -108,14 +110,15 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: result.message }, { status: 400 });
     }
 
+    const meta = getClientMeta(request);
     await createAuditLog({
       userId: actorId,
       userName: actorName,
       role: session.role,
       actionType: "SETTLEMENT",
       description: `Settlement action '${action}' executed on trade ${offerId}`,
-      ipAddress: "82.165.10.77",
-      location: "Smart Settlement Ledger",
+      ipAddress: meta.ip,
+      location: `Smart Settlement Ledger · ${meta.country}`,
       status: "SUCCESS"
     });
 

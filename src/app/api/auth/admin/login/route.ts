@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getUserById, updateUser, createAuditLog } from "@/lib/dbService";
 import { signAuthToken, AUTH_ADMIN_COOKIE_OPTIONS } from "@/lib/jwt";
 import { comparePassword, hashPassword } from "@/lib/password";
+import { getClientMeta } from "@/lib/requestMeta";
 
 export async function POST(request: Request) {
   try {
@@ -80,6 +81,7 @@ export async function POST(request: Request) {
         lockoutUntil: lockoutTime
       });
 
+      const meta = getClientMeta(request);
       await createAuditLog({
         userId: user.id,
         userName: user.username,
@@ -88,8 +90,8 @@ export async function POST(request: Request) {
         description: willLock 
           ? "3 consecutive failed admin attempts reached. Locked for 30 minutes." 
           : `Failed admin login attempt ${attempts} of 3.`,
-        ipAddress: "82.165.10.77",
-        location: "Admin Management Gate",
+        ipAddress: meta.ip,
+        location: `Admin Management Gate · ${meta.country}`,
         status: "FAILED"
       });
 
@@ -133,14 +135,15 @@ export async function POST(request: Request) {
       lockoutUntil: undefined
     });
 
+    const loginMeta = getClientMeta(request);
     await createAuditLog({
       userId: user.id,
       userName: user.username,
       role: user.role,
       actionType: "LOGIN",
       description: `Administrator authenticated successfully with role ${user.role}`,
-      ipAddress: "82.165.10.77",
-      location: "Verified Sovereign Node",
+      ipAddress: loginMeta.ip,
+      location: `Verified Sovereign Node · ${loginMeta.country}`,
       status: "SUCCESS"
     });
 

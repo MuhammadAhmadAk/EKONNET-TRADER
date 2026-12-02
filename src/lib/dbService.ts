@@ -461,7 +461,8 @@ export async function executeWalletTransfer(
   senderId: string,
   receiverId: string,
   currency: "USD" | "BTC" | "XRP" | "ETH" | "BCH",
-  amount: number
+  amount: number,
+  auditMeta?: { ip: string; country: string }
 ): Promise<{ success: boolean; message: string; feeCharged: number; netAmount: number }> {
   if (amount <= 0) return { success: false, message: "Amount must be positive", feeCharged: 0, netAmount: 0 };
 
@@ -505,8 +506,8 @@ export async function executeWalletTransfer(
     role: sender.role,
     actionType: "WALLET_TRANSFER",
     description: `Transfer ${amount} ${currency} to ${receiverId}. Fee collected: ${feeCharged} ${currency}`,
-    ipAddress: "82.165.10.77",
-    location: "Direct Clearing Node",
+    ipAddress: auditMeta?.ip || "Unknown",
+    location: `Direct Clearing Node · ${auditMeta?.country || "Unknown"}`,
     status: "SUCCESS"
   });
 
