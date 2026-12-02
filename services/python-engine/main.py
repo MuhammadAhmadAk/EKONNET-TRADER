@@ -462,6 +462,36 @@ def reconcile_platform_ledger(req: LedgerReconcileRequest):
         "reconciled_at": datetime.datetime.utcnow().isoformat()
     }
 
+class TicketSummaryRequest(BaseModel):
+    subject: str
+    messages: list = []
+
+@app.post("/summarize-ticket")
+def summarize_ticket(req: TicketSummaryRequest):
+    """
+    AI-assisted executive summary of support ticket threads (Gorelo-style).
+    """
+    msgs = req.messages or []
+    count = len(msgs)
+    first_txt = str(msgs[0].get("text", "")) if count > 0 and isinstance(msgs[0], dict) else ""
+    last_txt = str(msgs[-1].get("text", "")) if count > 0 and isinstance(msgs[-1], dict) else ""
+    combined = " ".join(str(m.get("text", "")) for m in msgs if isinstance(m, dict)).lower()
+
+    urgency = "HIGH" if any(w in combined for w in ["urgent", "locked", "fraud", "missing", "failed", "stuck"]) else "NORMAL"
+    summary = (
+        f"Ticket '{req.subject}' ({count} messages, Priority: {urgency}). "
+        f"Opening: '{first_txt[:110]}'. Latest: '{last_txt[:110]}'."
+    )
+    return {
+        "summary": summary,
+        "urgency": urgency,
+        "key_points": [
+            f"Messages analyzed: {count}",
+            f"Detected urgency: {urgency}",
+            f"Latest context: {last_txt[:90] or 'N/A'}",
+        ],
+    }
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

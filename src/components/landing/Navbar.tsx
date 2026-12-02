@@ -28,6 +28,7 @@ import {
   Moon,
   Search
 } from "lucide-react";
+import GlobalSearchModal from "@/components/common/GlobalSearchModal";
 
 interface NavbarProps {
   onOpenLogin?: () => void;
@@ -449,6 +450,7 @@ export default function Navbar({ onOpenLogin, onOpenRegister }: NavbarProps) {
 
           {/* Right Action Bar */}
           <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
+            <GlobalSearchModal />
             
             {/* Theme Toggle Button (Light/Dark) */}
             <button
