@@ -3,6 +3,8 @@ import { getUserById, updateUser, createAuditLog } from "@/lib/dbService";
 import { signAuthToken, AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/jwt";
 import { comparePassword, hashPassword } from "@/lib/password";
 import { getClientMeta } from "@/lib/requestMeta";
+import { verifyTotp, hashRecoveryCode } from "@/lib/totp";
+import { getDatabase } from "@/lib/mongodb";
 
 export async function POST(request: Request) {
   try {
@@ -119,10 +121,36 @@ export async function POST(request: Request) {
       );
     }
 
-    // Optional 2FA validation
-    if (user.twoFactorEnabled && twoFactorCode) {
-      if (twoFactorCode.trim().length !== 6) {
-        return NextResponse.json({ error: "Invalid 6-digit TOTP authentication code." }, { status: 401 });
+    // Strict 2FA enforcement when twoFactorEnabled is true
+    if (user.twoFactorEnabled) {
+      const code = String(twoFactorCode || "").trim();
+      if (!code) {
+        return NextResponse.json(
+          { error: "Two-factor authentication code is required.", requires2FA: true },
+          { status: 401 }
+        );
+      }
+
+      const secret = (user as any).twoFactorSecret;
+      const totpValid = secret ? verifyTotp(secret, code) : false;
+
+      if (!totpValid) {
+        // Attempt atomic single-use recovery code consumption
+        const codeHash = hashRecoveryCode(code);
+        const db = await getDatabase();
+        const consumed = db
+          ? await db.collection("users").findOneAndUpdate(
+              { id: user.id, twoFactorRecoveryHashes: codeHash },
+              { $pull: { twoFactorRecoveryHashes: codeHash } as any }
+            )
+          : null;
+
+        if (!consumed) {
+          return NextResponse.json(
+            { error: "Invalid 2FA TOTP or recovery code.", requires2FA: true },
+            { status: 401 }
+          );
+        }
       }
     }
 

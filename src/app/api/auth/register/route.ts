@@ -26,8 +26,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Missing required registration fields (username, full name, DOB, and primary email)." }, { status: 400 });
     }
 
-    if (password && password.length < 6) {
-      return NextResponse.json({ error: "Password must be at least 6 characters long." }, { status: 400 });
+    if (!password || String(password).length < 6) {
+      return NextResponse.json({ error: "Password is required and must be at least 6 characters long." }, { status: 400 });
     }
 
     // Check if username already exists
@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     const cleanPhones = Array.isArray(phones) ? phones.filter(Boolean) : phones ? [phones] : [];
 
     // Production Salted Bcrypt Password Hashing
-    const hashedPassword = await hashPassword(password || "Ekonnet2026!");
+    const hashedPassword = await hashPassword(String(password));
 
     const newUser: User = {
       id: autoId,

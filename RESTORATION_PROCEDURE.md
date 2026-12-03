@@ -4,7 +4,7 @@ Server: 82.165.10.77 (Ubuntu 22.04 / Plesk Obsidian 18.0.81)
 ## 1. Key Locations & Master Encryption Key
 - **Master Encryption Key (Raw Secret)**:
   ```text
-  uGAxeypXuLqcxWcvMcuehrxQBrHWwxHy9o83yw9l8iKXa1Q3VzC2LIjXZux0NoXP
+  [REDACTED — Stored root-only at /root/.backup_keys/aes256.key on VPS 82.165.10.77]
   ```
 - **Server Key File**: `/root/.backup_keys/aes256.key` (chmod 600 - root-only)
 - **Encryption Standard**: AES-256-CBC with PBKDF2 (`-iter 100000`, `-salt`)
@@ -60,7 +60,7 @@ Run the non-destructive staging integrity test on the server:
 ### B. On a Local PC / External Disaster Recovery Machine (Using Raw Key String):
 ```bash
 mkdir -p ./restore_ekonnet_db
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in <backup>.tar.gz.enc -pass pass:"uGAxeypXuLqcxWcvMcuehrxQBrHWwxHy9o83yw9l8iKXa1Q3VzC2LIjXZux0NoXP" | tar -xzf - -C ./restore_ekonnet_db
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in <backup>.tar.gz.enc -pass pass:"<MASTER_KEY_FROM_VAULT>" | tar -xzf - -C ./restore_ekonnet_db
 ```
 
 ---
