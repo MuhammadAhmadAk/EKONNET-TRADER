@@ -92,13 +92,12 @@ export async function POST(request: Request) {
       twoFactorEnabled: false,
       twoFactorType: "totp",
       createdAt: new Date().toISOString(),
-      walletBalances: {
-        USD: 1000.00, // Initial onboarding balance for testing
-        BTC: 0.05,
-        XRP: 500,
-        ETH: 0.5,
-        BCH: 2.0
-      }
+      // Money is never minted at registration. A demo balance is only possible in non-production
+      // when explicitly enabled, and it is journaled as an opening balance by the wallet service.
+      walletBalances:
+        process.env.ALLOW_DEMO_ONBOARDING_BALANCE === "true" && process.env.NODE_ENV !== "production"
+          ? { USD: 1000.0, BTC: 0.05, XRP: 500, ETH: 0.5, BCH: 2.0 }
+          : { USD: 0, BTC: 0, XRP: 0, ETH: 0, BCH: 0 }
     };
 
     await createUser(newUser);

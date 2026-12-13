@@ -1,42 +1,28 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getDatabase } from "@/lib/mongodb";
-import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { getLedgerDb } from "@/lib/database";
+import { requireAdminPermission } from "@/lib/permissionsServer";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const auth = await requireAdminPermission("security_audit", "view_audit_logs");
+  if (!auth.ok) return auth.response;
+
   try {
-    const cookieStore = cookies();
-    const token =
-      cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value ||
-      cookieStore.get(AUTH_COOKIE_NAME)?.value;
-
-    if (!token) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-
-    const payload = await verifyAuthToken(token);
-    if (
-      !payload ||
-      (payload.role !== "master_admin" && payload.role !== "management" && payload.role !== "staff")
-    ) {
-      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
-    }
-
-    const db = await getDatabase();
-    if (!db) {
+    const [db, ledgerDb] = await Promise.all([getDatabase(), getLedgerDb()]);
+    if (!db || !ledgerDb) {
       return NextResponse.json({ success: false, error: "Database unavailable" }, { status: 503 });
     }
 
     const [totalUsers, activeUsers, suspendedUsers, totalDeposits, approvedDeposits, totalTickets] =
       await Promise.all([
         db.collection("users").countDocuments({}),
-        db.collection("users").countDocuments({ status: { $ne: "suspended" } }),
-        db.collection("users").countDocuments({ status: "suspended" }),
-        db.collection("deposits").countDocuments({}),
-        db.collection("deposits").countDocuments({ status: "approved" }),
-        db.collection("tickets").countDocuments({}),
+        db.collection("users").countDocuments({ isLocked: { $ne: true } }),
+        db.collection("users").countDocuments({ isLocked: true }),
+        ledgerDb.collection("deposit_requests").countDocuments({}),
+        ledgerDb.collection("deposit_requests").countDocuments({ status: "APPROVED" }),
+        db.collection("support_tickets").countDocuments({}),
       ]);
 
     // Simple 3-month linear extrapolation based on current user base

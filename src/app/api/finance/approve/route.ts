@@ -46,6 +46,10 @@ export async function POST(req: NextRequest) {
       {
         confirmed: manualVerificationConfirmed === true,
         note: manualVerificationNote,
+      },
+      {
+        approverId: auth.session.userId,
+        approverRole: auth.session.role,
       }
     );
 

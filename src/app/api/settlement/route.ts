@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
-import { getSettlementOffers, createSettlementOffer, advanceSettlementState, createAuditLog } from "@/lib/dbService";
-import { getSessionPayload } from "@/lib/session";
+import { getSettlementOffers, createAuditLog } from "@/lib/dbService";
+import { createSettlementOffer, advanceSettlementState } from "@/lib/finance/p2pTransferService";
+import { getSessionPayload, getAdminSessionPayload } from "@/lib/session";
 import { getClientMeta } from "@/lib/requestMeta";
 import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
+import { FinancialValidationError, FinancialStoreUnavailableError } from "@/lib/finance/walletService";
 
 export const dynamic = "force-dynamic";
 
@@ -85,14 +87,22 @@ export async function POST(request: Request) {
       message: "Direct milestone settlement offer listed successfully.",
       data: newOffer
     }, { status: 201 });
-  } catch (error) {
-    return NextResponse.json({ error: "Failed to create settlement offer" }, { status: 500 });
+  } catch (error: any) {
+    if (error instanceof FinancialValidationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
+    if (error instanceof FinancialStoreUnavailableError) {
+      return NextResponse.json({ error: "Financial store unavailable" }, { status: 503 });
+    }
+    return NextResponse.json({ error: error?.message || "Failed to create settlement offer" }, { status: 500 });
   }
 }
 
 export async function PUT(request: Request) {
   try {
-    const session = await getSessionPayload();
+    const userSession = await getSessionPayload();
+    const adminSession = await getAdminSessionPayload();
+    const session = userSession || adminSession;
     if (!session) {
       return NextResponse.json(
         { error: "Unauthorized: Please log in to advance settlement state." },
@@ -117,7 +127,7 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "offerId and action are required" }, { status: 400 });
     }
 
-    const validActions = ["lock", "confirm_payment", "release", "dispute"];
+    const validActions = ["lock", "confirm_payment", "release", "dispute", "cancel"];
     if (!validActions.includes(action)) {
       return NextResponse.json({ error: `Action must be one of: ${validActions.join(", ")}` }, { status: 400 });
     }
@@ -125,7 +135,7 @@ export async function PUT(request: Request) {
     const actorId = session.userId;
     const actorName = session.fullName || session.username || "Trader";
 
-    const result = await advanceSettlementState(offerId, action, actorId, actorName);
+    const result = await advanceSettlementState(offerId, action, actorId, actorName, session.role);
 
     if (!result.success) {
       return NextResponse.json({ error: result.message }, { status: 400 });
@@ -148,7 +158,13 @@ export async function PUT(request: Request) {
       message: result.message,
       data: result.offer
     });
-  } catch (error) {
-    return NextResponse.json({ error: "Failed to advance settlement state" }, { status: 500 });
+  } catch (error: any) {
+    if (error instanceof FinancialValidationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
+    if (error instanceof FinancialStoreUnavailableError) {
+      return NextResponse.json({ error: "Financial store unavailable" }, { status: 503 });
+    }
+    return NextResponse.json({ error: error?.message || "Failed to advance settlement state" }, { status: 500 });
   }
 }

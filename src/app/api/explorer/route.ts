@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDatabase } from "@/lib/mongodb";
+import { getLedgerDb } from "@/lib/database";
 
 export const dynamic = "force-dynamic";
 
@@ -90,29 +90,31 @@ export async function GET(req: NextRequest) {
       createdAt: string;
     }> = [];
 
-    const db = await getDatabase();
-    if (db) {
+    const ledgerDb = await getLedgerDb();
+    if (ledgerDb) {
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const filter = q
         ? {
             $or: [
-              { reference: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") },
-              { currency: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") },
+              { id: new RegExp(escaped, "i") },
+              { transactionRef: new RegExp(escaped, "i") },
+              { currency: new RegExp(escaped, "i") },
             ],
           }
         : {};
-      const deposits = await db
-        .collection("deposits")
+      const deposits = await ledgerDb
+        .collection("deposit_requests")
         .find(filter)
         .sort({ createdAt: -1 })
         .limit(12)
         .toArray();
 
       internalTxs = deposits.map((d: any) => ({
-        id: d.reference || d._id.toString(),
-        type: d.method || "Direct Settlement",
+        id: d.id || d._id.toString(),
+        type: d.paymentRail || "Direct Settlement",
         asset: d.currency || "USD",
         amount: Number(d.amount || 0),
-        status: d.status || "pending",
+        status: d.status || "PENDING",
         createdAt: d.createdAt || new Date().toISOString(),
       }));
     }

@@ -11,6 +11,7 @@ import { getClientMeta } from "@/lib/requestMeta";
 import { verifyTotp, hashRecoveryCode } from "@/lib/totp";
 import { getDatabase } from "@/lib/mongodb";
 import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
+import { getAuthoritativeWallet } from "@/lib/finance/walletService";
 
 export async function POST(request: Request) {
   try {
@@ -207,6 +208,18 @@ export async function POST(request: Request) {
       packageTier: user.packageTier
     });
 
+    // Resolve authoritative wallet balance from ekonnet_ledger.wallets (DEF-004)
+    let authoritativeBalances = user.walletBalances;
+    try {
+      const authWallet = await getAuthoritativeWallet(user.id, {
+        username: user.username,
+        legacySeedBalances: user.walletBalances,
+      });
+      authoritativeBalances = authWallet.balances as any;
+    } catch {
+      // Preserve user profile login if ledger lookup fails transiently
+    }
+
     // Construct response with sanitized user data
     const response = NextResponse.json({
       success: true,
@@ -223,7 +236,7 @@ export async function POST(request: Request) {
         age: user.age,
         kycStatus: user.kycStatus,
         packageTier: user.packageTier,
-        walletBalances: user.walletBalances,
+        walletBalances: authoritativeBalances,
         twoFactorEnabled: user.twoFactorEnabled
       }
     });

@@ -1,34 +1,33 @@
 import { NextRequest, NextResponse } from "next/server";
+import { quoteFee, FeeConfigurationMissingError, FEE_TRANSACTION_TYPES, type FeeTransactionType } from "@/lib/finance/feePolicy";
+import { fromMinor, toMinor, MoneyError } from "@/lib/finance/money";
 
 export const dynamic = "force-dynamic";
 
-const FEE_RULES: Record<string, { pct: number; minFee: number; maxFee: number }> = {
-  deposit: { pct: 0.0025, minFee: 0, maxFee: 50 },
-  withdrawal: { pct: 0.005, minFee: 1, maxFee: 100 },
-  transfer: { pct: 0.001, minFee: 0, maxFee: 25 },
-  conversion: { pct: 0.002, minFee: 0, maxFee: 75 },
-  trade: { pct: 0.0015, minFee: 0, maxFee: 250 },
-};
-
+/** Fee PREVIEW from the configured fee policy. No fee rate is hardcoded here. */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const type = (searchParams.get("type") || "withdrawal").toLowerCase();
-  const amount = Number(searchParams.get("amount") || 0);
-  const rule = FEE_RULES[type] || FEE_RULES.withdrawal;
-
-  let calculatedFee = Math.round(amount * rule.pct * 100) / 100;
-  if (amount > 0) {
-    calculatedFee = Math.max(rule.minFee, Math.min(rule.maxFee, calculatedFee));
+  const type = (searchParams.get("type") || "withdrawal").toUpperCase().replace("-", "_") as FeeTransactionType;
+  const currency = (searchParams.get("currency") || "USD").toUpperCase();
+  if (!FEE_TRANSACTION_TYPES.includes(type)) return NextResponse.json({ success: false, error: "Unknown fee type" }, { status: 400 });
+  try {
+    const amountMinor = toMinor(searchParams.get("amount") || "0", currency);
+    const q = await quoteFee(type, currency, amountMinor);
+    return NextResponse.json({
+      success: true,
+      preview: {
+        type,
+        currency,
+        amount: fromMinor(amountMinor, currency),
+        fee: fromMinor(q.feeMinor, currency),
+        netAmount: fromMinor(amountMinor - q.feeMinor, currency),
+        feePolicyId: q.policyId,
+        feePolicyVersion: q.policyVersion,
+      },
+    });
+  } catch (e) {
+    if (e instanceof FeeConfigurationMissingError) return NextResponse.json({ success: false, error: e.message, code: e.code }, { status: 503 });
+    if (e instanceof MoneyError) return NextResponse.json({ success: false, error: e.message }, { status: 400 });
+    return NextResponse.json({ success: false, error: "Fee preview unavailable" }, { status: 503 });
   }
-
-  return NextResponse.json({
-    success: true,
-    rules: FEE_RULES,
-    preview: {
-      type,
-      amount,
-      fee: calculatedFee,
-      netAmount: Math.max(0, Math.round((amount - calculatedFee) * 100) / 100),
-    },
-  });
 }

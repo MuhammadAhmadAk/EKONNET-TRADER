@@ -1,100 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getDatabase } from "@/lib/mongodb";
-import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
-import { ObjectId } from "mongodb";
+import { requireAdminPermission } from "@/lib/permissionsServer";
 import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
+import { getClientMeta } from "@/lib/requestMeta";
+import { executeDepositRefund, initiateExternalRefund, confirmExternalRefund } from "@/lib/finance/refundService";
+import { financeErrorResponse } from "@/lib/finance/apiErrors";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdminPermission("payments_deposits", "execute_reimbursements");
+  if (!auth.ok) return auth.response;
   try {
-    const cookieStore = cookies();
-    const token =
-      cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value ||
-      cookieStore.get(AUTH_COOKIE_NAME)?.value;
-
-    if (!token) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-
-    const payload = await verifyAuthToken(token);
-    if (
-      !payload ||
-      (payload.role !== "master_admin" && payload.role !== "management")
-    ) {
-      return NextResponse.json(
-        { success: false, error: "Forbidden: Management role required" },
-        { status: 403 }
-      );
-    }
-
     const limited = await enforceRequestRateLimit(req, {
       scope: "finance.refund",
       limit: 15,
       windowMs: 60_000,
-      account: payload.userId,
+      account: auth.session.userId,
       accountLimit: 8,
       accountWindowMs: 10 * 60_000,
     });
     if (limited.response) return limited.response;
 
     const body = await req.json();
-    const depositId = String(body.depositId || "").trim();
-    const reason = String(body.reason || "Admin reimbursement to original payment source").trim();
+    const idempotencyKey =
+      req.headers.get("Idempotency-Key") || req.headers.get("X-Idempotency-Key") || (typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined);
 
-    if (!depositId) {
-      return NextResponse.json({ success: false, error: "depositId is required" }, { status: 400 });
-    }
-
-    const db = await getDatabase();
-    if (!db) {
-      return NextResponse.json({ success: false, error: "Database unavailable" }, { status: 503 });
-    }
-    const deposit = await db.collection("deposits").findOne({ _id: new ObjectId(depositId) });
-    if (!deposit) {
-      return NextResponse.json({ success: false, error: "Deposit record not found" }, { status: 404 });
-    }
-
-    if (deposit.status === "refunded") {
-      return NextResponse.json(
-        { success: false, error: "Deposit has already been refunded" },
-        { status: 400 }
-      );
-    }
-
-    const now = new Date().toISOString();
-    await db.collection("deposits").updateOne(
-      { _id: new ObjectId(depositId) },
-      {
-        $set: {
-          status: "refunded",
-          refundReason: reason,
-          refundedBy: payload.email || payload.userId,
-          refundedAt: now,
-        },
-      }
-    );
-
-    await db.collection("audit_logs").insertOne({
-      actorId: payload.userId,
-      actorRole: payload.role,
-      action: "FINANCE_REFUND_ISSUED",
-      targetUserId: deposit.userId || null,
-      details: `Refunded ${deposit.amount || 0} ${deposit.currency || "USD"} (Deposit ${depositId}) — ${reason}`,
-      timestamp: now,
+    const result = await executeDepositRefund({
+      depositId: String(body.depositId || "").trim(),
+      refundAmount: body.amount !== undefined ? body.amount : body.refundAmount,
+      reason: String(body.reason || "Admin reimbursement to original payment source").trim(),
+      actorId: auth.session.userId,
+      actorName: auth.session.fullName || auth.session.username,
+      actorRole: auth.session.role,
+      idempotencyKey,
+      auditMeta: getClientMeta(req),
     });
-
     return NextResponse.json({
       success: true,
-      message: "Reimbursement recorded and deposit marked as refunded.",
-      refundedAt: now,
+      idempotentReplay: result.idempotentReplay,
+      message: "Internal wallet reversal recorded. The original payment source has NOT yet been reimbursed; complete the external reimbursement to finish this refund.",
+      refund: result.refund,
+      depositStatus: result.depositStatus,
+      remainingRefundableAmount: result.remainingRefundableAmount,
+      walletBalances: result.walletBalances,
+      reimbursementStatus: result.refund.reimbursementStatus,
     });
   } catch (error) {
-    console.error("POST /api/finance/refund error:", error);
-    return NextResponse.json(
-      { success: false, error: "Failed to process reimbursement" },
-      { status: 500 }
-    );
+    return financeErrorResponse(error, "POST /api/finance/refund");
+  }
+}
+
+/** External reimbursement lifecycle for an existing refund: INITIATE_EXTERNAL | CONFIRM_MANUAL. */
+export async function PATCH(req: NextRequest) {
+  const auth = await requireAdminPermission("payments_deposits", "execute_reimbursements");
+  if (!auth.ok) return auth.response;
+  try {
+    const body = await req.json();
+    const refundId = String(body.refundId || "").trim();
+    const action = String(body.action || "").toUpperCase();
+    if (action === "INITIATE_EXTERNAL") {
+      const r = await initiateExternalRefund({ refundId, actorId: auth.session.userId, actorRole: auth.session.role });
+      return NextResponse.json({ success: true, outcome: r.outcome, refund: r.refund });
+    }
+    if (action === "CONFIRM_MANUAL") {
+      const refund = await confirmExternalRefund({
+        refundId,
+        source: "MANUAL",
+        evidenceReference: typeof body.evidenceReference === "string" ? body.evidenceReference : undefined,
+        evidenceNote: typeof body.evidenceNote === "string" ? body.evidenceNote : undefined,
+        actorId: auth.session.userId,
+        actorRole: auth.session.role,
+      });
+      return NextResponse.json({ success: true, refund });
+    }
+    return NextResponse.json({ success: false, error: "Unsupported action" }, { status: 400 });
+  } catch (error) {
+    return financeErrorResponse(error, "PATCH /api/finance/refund");
   }
 }

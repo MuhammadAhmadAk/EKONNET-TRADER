@@ -1,6 +1,20 @@
 import { getDatabase } from "./mongodb";
 import type { User, StaffPermission, SupportTicket, InternalStaffNote, AuditLogItem } from "./types";
 import { MOCK_USERS, MOCK_STAFF_PERMISSIONS, MOCK_SUPPORT_TICKETS, MOCK_AUDIT_LOGS } from "./mockData";
+import {
+  ensureAuthoritativeWallet,
+  getAuthoritativeWallet,
+  getAuthoritativeBalancesForUsers,
+  debitWalletIdempotent,
+  creditWalletIdempotent,
+  resolveLockedFundsIdempotent,
+  recordLedgerEntry,
+  roundFinancialAmount,
+  normalizeCurrency,
+  validatePositiveAmount,
+  maybeTriggerFailureHook,
+  FinancialValidationError,
+} from "./finance/walletService";
 
 // In-memory fallback caches
 let memoryUsers: User[] = [...MOCK_USERS];
@@ -112,7 +126,16 @@ export async function getUsers(): Promise<User[]> {
     if (db) {
       const dbUsers = await db.collection("users").find({}).toArray();
       if (dbUsers.length > 0) {
-        return dbUsers.map(mapUserDoc);
+        const mapped = dbUsers.map(mapUserDoc);
+        try {
+          const authBalances = await getAuthoritativeBalancesForUsers(mapped);
+          return mapped.map((u) => ({
+            ...u,
+            walletBalances: (authBalances.get(u.id) as any) || u.walletBalances,
+          }));
+        } catch {
+          return mapped;
+        }
       }
     }
   } catch (err) {
@@ -168,7 +191,27 @@ export async function getUserForAuthentication(
 export async function getUserById(identifier: string): Promise<User | null> {
   const users = await getUsers();
   const lower = identifier.toLowerCase();
-  return users.find(u => u.id.toLowerCase() === lower || u.username.toLowerCase() === lower || u.emails.some(e => e.toLowerCase() === lower)) || null;
+  const found =
+    users.find(
+      (u) =>
+        u.id.toLowerCase() === lower ||
+        u.username.toLowerCase() === lower ||
+        u.emails.some((e) => e.toLowerCase() === lower)
+    ) || null;
+  if (!found) return null;
+
+  try {
+    const authWallet = await getAuthoritativeWallet(found.id, {
+      username: found.username,
+      legacySeedBalances: found.walletBalances,
+    });
+    return {
+      ...found,
+      walletBalances: authWallet.balances as any,
+    };
+  } catch {
+    return found;
+  }
 }
 
 export async function updateUser(userId: string, updates: Partial<User>): Promise<boolean> {
@@ -186,19 +229,21 @@ export async function updateUser(userId: string, updates: Partial<User>): Promis
 }
 
 export async function createUser(user: User): Promise<User> {
-  try {
-    const db = await getDatabase();
-    if (db) {
-      await db.collection("users").insertOne(user);
-      await db.collection("wallets").insertOne({
-        userId: user.id,
-        balances: user.walletBalances,
-        createdAt: new Date().toISOString()
-      });
-    }
-  } catch (err) {
-    console.warn("DB fallback createUser", err);
+  const db = await getDatabase();
+  if (!db) {
+    throw new AuthStoreUnavailableError();
   }
+  await db.collection("users").insertOne(user);
+  await db.collection("wallets").insertOne({
+    userId: user.id,
+    username: user.username,
+    balances: user.walletBalances,
+    createdAt: new Date().toISOString(),
+  });
+  await ensureAuthoritativeWallet(user.id, {
+    username: user.username,
+    initialBalances: user.walletBalances,
+  });
   memoryUsers.unshift(user);
   return user;
 }
@@ -452,121 +497,3 @@ export async function getSettlementOffers(): Promise<SettlementOffer[]> {
   return memoryOffers;
 }
 
-export async function createSettlementOffer(offerData: Omit<SettlementOffer, "id" | "createdAt" | "status">): Promise<SettlementOffer> {
-  const newOffer: SettlementOffer = {
-    id: `SETTLE-${Date.now().toString().slice(-6)}`,
-    ...offerData,
-    status: "OPEN",
-    createdAt: new Date().toISOString()
-  };
-  try {
-    const db = await getDatabase();
-    if (db) {
-      await db.collection("settlement_offers").insertOne(newOffer);
-    }
-  } catch (err) {
-    console.warn("DB fallback createSettlementOffer", err);
-  }
-  memoryOffers.unshift(newOffer);
-  return newOffer;
-}
-
-export async function advanceSettlementState(offerId: string, action: "lock" | "confirm_payment" | "release" | "dispute", actorId: string, actorName?: string): Promise<{ success: boolean; message: string; offer?: SettlementOffer }> {
-  const offers = await getSettlementOffers();
-  const offer = offers.find(o => o.id === offerId);
-  if (!offer) return { success: false, message: "Settlement trade not found." };
-
-  let nextStatus: SettlementOffer["status"] = offer.status;
-  const updates: Partial<SettlementOffer> = {};
-
-  if (action === "lock") {
-    if (offer.status !== "OPEN") return { success: false, message: "Trade is not open for settlement lock." };
-    nextStatus = "LOCKED";
-    updates.status = "LOCKED";
-    updates.buyerId = actorId;
-    updates.buyerName = actorName || "Buyer";
-    updates.lockedAt = new Date().toISOString();
-  } else if (action === "confirm_payment") {
-    if (offer.status !== "LOCKED") return { success: false, message: "Trade is not in locked state." };
-    nextStatus = "PAYMENT_SENT";
-    updates.status = "PAYMENT_SENT";
-  } else if (action === "release") {
-    if (offer.status !== "PAYMENT_SENT" && offer.status !== "LOCKED") return { success: false, message: "Payment must be indicated before release." };
-    nextStatus = "COMPLETED";
-    updates.status = "COMPLETED";
-    updates.releasedAt = new Date().toISOString();
-  } else if (action === "dispute") {
-    nextStatus = "DISPUTED";
-    updates.status = "DISPUTED";
-  }
-
-  try {
-    const db = await getDatabase();
-    if (db) {
-      await db.collection("settlement_offers").updateOne({ id: offerId }, { $set: updates });
-    }
-  } catch (err) {
-    console.warn("DB fallback advanceSettlementState", err);
-  }
-
-  memoryOffers = memoryOffers.map(o => o.id === offerId ? { ...o, ...updates } : o);
-  return { success: true, message: `Trade successfully advanced to ${nextStatus}`, offer: { ...offer, ...updates } };
-}
-
-// --- WALLET TRANSFERS & AUTOMATED FEES ---
-export async function executeWalletTransfer(
-  senderId: string,
-  receiverId: string,
-  currency: "USD" | "BTC" | "XRP" | "ETH" | "BCH",
-  amount: number,
-  auditMeta?: { ip: string; country: string }
-): Promise<{ success: boolean; message: string; feeCharged: number; netAmount: number }> {
-  if (amount <= 0) return { success: false, message: "Amount must be positive", feeCharged: 0, netAmount: 0 };
-
-  const sender = await getUserById(senderId);
-  const receiver = await getUserById(receiverId);
-
-  if (!sender) return { success: false, message: "Sender not found", feeCharged: 0, netAmount: 0 };
-  if (!receiver) return { success: false, message: "Receiver not found", feeCharged: 0, netAmount: 0 };
-
-  const currentBalance = sender.walletBalances[currency] || 0;
-  // Automated Platform Fee: 0.15% (Section 26 & Section 27)
-  const feeCharged = Number((amount * 0.0015).toFixed(currency === "USD" ? 2 : 6));
-  const totalRequired = amount;
-  const netAmount = Number((amount - feeCharged).toFixed(currency === "USD" ? 2 : 6));
-
-  if (currentBalance < totalRequired) {
-    return { success: false, message: `Insufficient ${currency} balance. Required: ${totalRequired}, Available: ${currentBalance}`, feeCharged, netAmount };
-  }
-
-  const newSenderBal = Number((currentBalance - totalRequired).toFixed(currency === "USD" ? 2 : 6));
-  const newReceiverBal = Number(((receiver.walletBalances[currency] || 0) + netAmount).toFixed(currency === "USD" ? 2 : 6));
-
-  await updateUser(senderId, {
-    walletBalances: {
-      ...sender.walletBalances,
-      [currency]: newSenderBal
-    }
-  });
-
-  await updateUser(receiverId, {
-    walletBalances: {
-      ...receiver.walletBalances,
-      [currency]: newReceiverBal
-    }
-  });
-
-  // Log to audit
-  await createAuditLog({
-    userId: senderId,
-    userName: sender.fullName,
-    role: sender.role,
-    actionType: "WALLET_TRANSFER",
-    description: `Transfer ${amount} ${currency} to ${receiverId}. Fee collected: ${feeCharged} ${currency}`,
-    ipAddress: auditMeta?.ip || "Unknown",
-    location: `Direct Clearing Node · ${auditMeta?.country || "Unknown"}`,
-    status: "SUCCESS"
-  });
-
-  return { success: true, message: `Successfully transferred ${netAmount} ${currency} (Platform Fee: ${feeCharged} ${currency})`, feeCharged, netAmount };
-}
