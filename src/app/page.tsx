@@ -34,8 +34,10 @@ export default function LandingPage() {
       const kycStatus = params.get("kyc");
       const hash = window.location.hash;
 
-      if (kycStatus === "approved") {
-        setActiveNotification("✓ Identity Verified! Your KYC has been successfully approved by Compliance.");
+      if (kycStatus) {
+        // A URL parameter is not proof of approval. Direct the user to their
+        // authenticated KYC status instead of asserting a verification result.
+        setActiveNotification("Returned from identity verification. Sign in to view your current KYC status.");
         setTimeout(() => setActiveNotification(""), 8000);
       }
 

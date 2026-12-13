@@ -108,11 +108,19 @@ export interface DepositRequestRecord {
   transactionRef: string;
   slipImageUrl?: string;
   cvVerification?: {
-    status: "PASS" | "WARN" | "FAIL";
-    confidenceScore: number;
-    sharpnessScore: number;
+    status: "VERIFIED" | "REJECTED" | "UNVERIFIED" | "ERROR" | "MANUAL_REVIEW_REQUIRED";
+    confidenceScore?: number;
+    sharpnessScore?: number;
     details: string;
     verifiedAt: string;
+    advisory?: boolean;
+    source?: string;
+    reason?: string;
+    manualVerification?: {
+      reviewedBy: string;
+      reviewedAt: string;
+      note: string;
+    };
   };
   status: "PENDING" | "APPROVED" | "REJECTED";
   approvedBy?: string;

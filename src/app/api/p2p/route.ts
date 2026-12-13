@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceRequestRateLimit } from '@/lib/rateLimitGuard';
 
 // In-memory cache to prevent rate-limits and optimize server response time
 const cache = new Map<string, { data: any; timestamp: number }>();
@@ -82,6 +83,12 @@ const FALLBACK_OFFERS: Record<string, any[]> = {
 };
 
 export async function GET(request: NextRequest) {
+  const limited = await enforceRequestRateLimit(request, {
+    scope: "public.p2p_offers",
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (limited.response) return limited.response;
   const { searchParams } = new URL(request.url);
   const asset = (searchParams.get('asset') || 'BTC').toUpperCase();
   const fiat = (searchParams.get('fiat') || 'USD').toUpperCase();

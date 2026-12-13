@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDatabase } from "@/lib/mongodb";
 import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,16 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "admin.security_scan",
+      limit: 10,
+      windowMs: 60_000,
+      account: payload.userId,
+      accountLimit: 5,
+      accountWindowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
 
     const db = await getDatabase();
     if (!db) {

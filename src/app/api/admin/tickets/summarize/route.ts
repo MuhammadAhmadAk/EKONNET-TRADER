@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
 const PYTHON_ENGINE_URL = process.env.PYTHON_ENGINE_URL || "http://127.0.0.1:8000";
-
 function buildLocalFallbackSummary(subject: string, messages: Array<{ sender?: string; text?: string }>) {
   const count = messages.length;
   const firstText = messages[0]?.text || "";
@@ -40,23 +40,39 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
     }
 
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "admin.ticket_summarize",
+      limit: 20,
+      windowMs: 60_000,
+      account: payload.userId,
+      accountLimit: 10,
+      accountWindowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
+
     const body = await req.json();
     const subject = String(body.subject || "Support Ticket").trim();
     const messages = Array.isArray(body.messages) ? body.messages : [];
 
-    try {
-      const pyRes = await fetch(`${PYTHON_ENGINE_URL}/summarize-ticket`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subject, messages }),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (pyRes.ok) {
-        const pyJson = await pyRes.json();
-        return NextResponse.json({ success: true, data: { ...pyJson, engine: "python-fastapi" } });
+    const serviceSecret = (process.env.PYTHON_SERVICE_SECRET || "").trim();
+    if (serviceSecret.length >= 32) {
+      try {
+        const pyRes = await fetch(`${PYTHON_ENGINE_URL}/summarize-ticket`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Ekonnet-Service-Key": serviceSecret,
+          },
+          body: JSON.stringify({ subject, messages }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (pyRes.ok) {
+          const pyJson = await pyRes.json();
+          return NextResponse.json({ success: true, data: { ...pyJson, engine: "python-fastapi" } });
+        }
+      } catch {
+        // Fall through to the local heuristic summary when the engine is unreachable.
       }
-    } catch {
-      // Fallback if Python microservice is busy or unreachable
     }
 
     return NextResponse.json({

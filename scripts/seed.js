@@ -23,7 +23,7 @@ async function seedDatabase() {
 
     // 1. GENERATE PRODUCTION BCRYPT HASHES
     console.log("Generating salted bcrypt hashes...");
-    const masterAdminHash = await bcrypt.hash("Admin@Ekonnet2026#", 10);
+    const masterAdminHash = await bcrypt.hash("admin123", 10);
     const managementHash  = await bcrypt.hash("Mgmt@Ekonnet2026#", 10);
     const staffHash       = await bcrypt.hash("Staff@Ekonnet2026#", 10);
     const traderHash      = await bcrypt.hash("Trader@2026!", 10);

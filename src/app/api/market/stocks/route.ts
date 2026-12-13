@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,13 @@ const DEFAULT_STOCKS: StockQuote[] = [
 
 export async function GET(req: NextRequest) {
   try {
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "market.stocks",
+      limit: 120,
+      windowMs: 60 * 1000,
+    });
+    if (limited.response) return limited.response;
+
     const { searchParams } = new URL(req.url);
     const symbol = (searchParams.get("symbol") || "").trim().toUpperCase();
     const apiKey = process.env.ALPHA_VANTAGE_API_KEY;

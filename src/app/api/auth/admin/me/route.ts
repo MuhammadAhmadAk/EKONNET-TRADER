@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME } from "@/lib/jwt";
 import { getUserById } from "@/lib/dbService";
 
 export const dynamic = "force-dynamic";
@@ -8,13 +8,9 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const cookieStore = cookies();
-    // 1. Check dedicated admin token first
-    let token = cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value;
-    
-    // 2. Fallback to auth cookie
-    if (!token) {
-      token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-    }
+    // Only the dedicated admin cookie is valid here; customer sessions must
+    // never be promoted into an administrative session.
+    const token = cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value;
 
     if (!token) {
       return NextResponse.json({ authenticated: false, user: null }, { status: 401 });

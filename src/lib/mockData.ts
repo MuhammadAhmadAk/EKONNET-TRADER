@@ -1,4 +1,4 @@
-import { MarketTicker, User, StaffPermission, SupportTicket, AuditLogItem } from './types';
+import type { MarketTicker, User, StaffPermission, SupportTicket, AuditLogItem } from './types';
 
 export const BASE_PAIRS = ['USD', 'BTC', 'XRP', 'ETH', 'BCH'] as const;
 

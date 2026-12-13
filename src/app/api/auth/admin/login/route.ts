@@ -1,13 +1,33 @@
 import { NextResponse } from "next/server";
-import { getUserById, updateUser, createAuditLog } from "@/lib/dbService";
-import { signAuthToken, AUTH_ADMIN_COOKIE_OPTIONS } from "@/lib/jwt";
+import {
+  getUserForAuthentication,
+  AuthStoreUnavailableError,
+  updateUser,
+  createAuditLog,
+} from "@/lib/dbService";
+import { signAuthToken, AUTH_ADMIN_COOKIE_OPTIONS, AUTH_ADMIN_ENROLLMENT_COOKIE_OPTIONS } from "@/lib/jwt";
 import { comparePassword, hashPassword } from "@/lib/password";
 import { getClientMeta } from "@/lib/requestMeta";
+import {
+  adminRequiresTwoFactorEnrollment,
+  verifyAdminSecondFactor,
+} from "@/lib/adminTwoFactor";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { identifier, password, twoFactorCode } = body;
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "admin.login",
+      limit: 10,
+      windowMs: 60 * 1000,
+      account: typeof identifier === "string" ? identifier : null,
+      accountLimit: 5,
+      accountWindowMs: 15 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     if (!identifier || !password) {
       return NextResponse.json(
@@ -16,7 +36,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = await getUserById(identifier);
+    const user = await getUserForAuthentication(identifier);
 
     if (!user) {
       return NextResponse.json(
@@ -115,10 +135,53 @@ export async function POST(request: Request) {
       );
     }
 
-    // Optional 2FA validation
-    if (user.twoFactorEnabled && twoFactorCode) {
-      if (twoFactorCode.trim().length !== 6) {
-        return NextResponse.json({ error: "Invalid 6-digit TOTP code." }, { status: 401 });
+    // Two-factor authentication is mandatory for every administrative role.
+    // A password-only success issues a short-lived enrollment-only token that
+    // cannot access the console or any admin API.
+    if (adminRequiresTwoFactorEnrollment(user.role, user.twoFactorEnabled)) {
+      const enrollmentToken = await signAuthToken(
+        {
+          userId: user.id,
+          username: user.username,
+          role: user.role,
+          email: user.emails[0] || "",
+          enrollmentOnly: true,
+        },
+        10 * 60
+      );
+
+      const enrollmentResponse = NextResponse.json(
+        {
+          error: "Two-factor authentication enrollment is required before administrative access. Enroll with an authenticator app, then sign in again.",
+          requires2FAEnrollment: true,
+        },
+        { status: 403 }
+      );
+      enrollmentResponse.cookies.set({
+        ...AUTH_ADMIN_ENROLLMENT_COOKIE_OPTIONS,
+        value: enrollmentToken,
+      });
+      return enrollmentResponse;
+    }
+
+    // Mandatory 2FA validation whenever the account has it enabled.
+    if (user.twoFactorEnabled) {
+      const secondFactor = await verifyAdminSecondFactor({
+        userId: user.id,
+        code: twoFactorCode,
+      });
+
+      if (!secondFactor.ok) {
+        const message =
+          secondFactor.outcome === "MISSING"
+            ? "Two-factor authentication code is required."
+            : secondFactor.outcome === "STORE_UNAVAILABLE"
+            ? "Two-factor authentication is temporarily unavailable. Try again later."
+            : "Invalid 2FA TOTP or recovery code.";
+        return NextResponse.json(
+          { error: message, requires2FA: true },
+          { status: secondFactor.outcome === "STORE_UNAVAILABLE" ? 503 : 401 }
+        );
       }
     }
 
@@ -184,7 +247,13 @@ export async function POST(request: Request) {
     return response;
 
   } catch (error) {
-    console.error("Admin Login API Error:", error);
+    if (error instanceof AuthStoreUnavailableError) {
+      return NextResponse.json(
+        { error: "Authentication service is temporarily unavailable. Try again later." },
+        { status: 503 }
+      );
+    }
+    console.error("Admin Login API Error:", error instanceof Error ? error.name : "unknown");
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }

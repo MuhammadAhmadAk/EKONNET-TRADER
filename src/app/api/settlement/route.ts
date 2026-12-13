@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSettlementOffers, createSettlementOffer, advanceSettlementState, createAuditLog } from "@/lib/dbService";
 import { getSessionPayload } from "@/lib/session";
 import { getClientMeta } from "@/lib/requestMeta";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,16 @@ export async function POST(request: Request) {
         { status: 401 }
       );
     }
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "settlement.create",
+      limit: 15,
+      windowMs: 60_000,
+      account: session.userId,
+      accountLimit: 8,
+      accountWindowMs: 10 * 60_000,
+    });
+    if (limited.response) return limited.response;
 
     const body = await request.json();
     const { 
@@ -88,6 +99,16 @@ export async function PUT(request: Request) {
         { status: 401 }
       );
     }
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "settlement.advance",
+      limit: 30,
+      windowMs: 60_000,
+      account: session.userId,
+      accountLimit: 15,
+      accountWindowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
 
     const body = await request.json();
     const { offerId, action } = body;

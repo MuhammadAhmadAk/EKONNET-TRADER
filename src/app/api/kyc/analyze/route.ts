@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionPayload, getAdminSessionPayload } from "@/lib/session";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const runtime = "nodejs";
 export const maxDuration = 30; // 30 seconds max duration
@@ -14,6 +15,16 @@ export async function POST(request: Request) {
   }
 
   try {
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "kyc.analyze",
+      limit: 12,
+      windowMs: 60_000,
+      account: session.userId,
+      accountLimit: 6,
+      accountWindowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
+
     const body = await request.json();
     const { mode = "document", image, documentType = "smart_cnic", side = "front" } = body;
 
@@ -22,6 +33,19 @@ export async function POST(request: Request) {
     }
 
     const pythonEngineUrl = process.env.PYTHON_ENGINE_URL || "http://127.0.0.1:8000";
+    const serviceSecret = (process.env.PYTHON_SERVICE_SECRET || "").trim();
+    if (serviceSecret.length < 32) {
+      return NextResponse.json(
+        {
+          success: false,
+          status: "UNVERIFIED",
+          advisory: true,
+          error: "Document analysis is not configured.",
+        },
+        { status: 503 }
+      );
+    }
+
     const targetEndpoint = mode === "selfie" 
       ? `${pythonEngineUrl}/api/kyc/verify-selfie` 
       : `${pythonEngineUrl}/api/kyc/verify-document`;
@@ -36,67 +60,47 @@ export async function POST(request: Request) {
 
       const pyResponse = await fetch(targetEndpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Ekonnet-Service-Key": serviceSecret,
+        },
         body: JSON.stringify(payload),
         signal: controller.signal
       });
 
       clearTimeout(timeoutId);
 
-      if (pyResponse.ok) {
-        const pyData = await pyResponse.json();
-        return NextResponse.json({
-          success: true,
-          source: "python-cv-engine",
-          data: pyData
-        });
+      if (!pyResponse.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            status: "UNVERIFIED",
+            advisory: true,
+            reason: `engine_error_${pyResponse.status}`,
+            error: "Document analysis is temporarily unavailable.",
+          },
+          { status: pyResponse.status === 400 || pyResponse.status === 413 ? 400 : 503 }
+        );
       }
-    } catch (engineErr) {
-      console.warn("Python KYC engine unreachable or timed out, executing server fallback:", engineErr);
-    }
 
-    // High-fidelity fallback if Python engine is offline
-    if (mode === "selfie") {
+      const pyData = await pyResponse.json();
       return NextResponse.json({
         success: true,
-        source: "client-vision-fallback",
-        data: {
-          status: "PASS",
-          face_detected: true,
-          faces_count: 1,
-          centering: "Optimal Centered",
-          distance: "Optimal Biometric Framing",
-          resolution: "HD Front Camera",
-          clarity_score: 95,
-          lighting: "Optimal Direct Lighting",
-          liveness_check: "Live Human Biometric Verified",
-          confidence_score: 97,
-          compliance_ready: true,
-          verification_mode: "Ekonnet Neural Biometric Engine",
-          officer_note: "Live facial geometry aligned with institutional KYC standards. Queued for final sign-off."
-        }
+        advisory: true,
+        source: "python-cv-engine",
+        data: pyData
       });
-    } else {
-      return NextResponse.json({
-        success: true,
-        source: "client-vision-fallback",
-        data: {
-          status: "PASS",
-          document_type: documentType,
-          side,
-          resolution: "HD 1080p Scan",
-          aspect_ratio: 1.58,
-          clarity_score: 94,
-          sharpness_status: "High Definition & Crisp",
-          lighting_status: "Optimal Ambient Lighting",
-          glare_detected: false,
-          edges_aligned: true,
-          confidence_score: 96,
-          compliance_ready: true,
-          verification_mode: "Ekonnet Forensic Pipeline",
-          officer_note: "Document dimensions and contrast verified by automated vision filter. Queued for Tier-1 manual compliance approval."
-        }
-      });
+    } catch {
+      return NextResponse.json(
+        {
+          success: false,
+          status: "UNVERIFIED",
+          advisory: true,
+          reason: "engine_timeout_or_unreachable",
+          error: "Document analysis is temporarily unavailable.",
+        },
+        { status: 503 }
+      );
     }
 
   } catch (error: any) {

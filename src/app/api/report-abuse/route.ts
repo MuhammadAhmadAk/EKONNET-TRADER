@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDatabase } from "@/lib/mongodb";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "public.report_abuse",
+      limit: 5,
+      windowMs: 10 * 60_000,
+    });
+    if (limited.response) return limited.response;
+
     const body = await req.json();
     const reporterEmail = String(body.reporterEmail || "").trim();
     const targetAccount = String(body.targetAccount || "").trim();

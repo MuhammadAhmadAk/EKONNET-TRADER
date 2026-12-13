@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDatabase } from "@/lib/mongodb";
 import { scanContent } from "@/lib/moderation";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,16 @@ export async function POST(req: NextRequest) {
     const email = String(body.email || "").trim();
     const subject = String(body.subject || "").trim();
     const message = String(body.message || "").trim();
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "contact.submit",
+      limit: 20,
+      windowMs: 60 * 60 * 1000,
+      account: email || null,
+      accountLimit: 5,
+      accountWindowMs: 60 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     if (!name || !email || !message) {
       return NextResponse.json({ success: false, error: "Name, email, and message are required" }, { status: 400 });

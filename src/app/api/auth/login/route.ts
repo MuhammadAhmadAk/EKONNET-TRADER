@@ -1,15 +1,31 @@
 import { NextResponse } from "next/server";
-import { getUserById, updateUser, createAuditLog } from "@/lib/dbService";
+import {
+  getUserForAuthentication,
+  AuthStoreUnavailableError,
+  updateUser,
+  createAuditLog,
+} from "@/lib/dbService";
 import { signAuthToken, AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/jwt";
 import { comparePassword, hashPassword } from "@/lib/password";
 import { getClientMeta } from "@/lib/requestMeta";
 import { verifyTotp, hashRecoveryCode } from "@/lib/totp";
 import { getDatabase } from "@/lib/mongodb";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { identifier, password, twoFactorCode } = body;
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "auth.login",
+      limit: 20,
+      windowMs: 60 * 1000,
+      account: typeof identifier === "string" ? identifier : null,
+      accountLimit: 5,
+      accountWindowMs: 15 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     if (!identifier || !password) {
       return NextResponse.json(
@@ -18,7 +34,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = await getUserById(identifier);
+    const user = await getUserForAuthentication(identifier);
 
     if (!user) {
       return NextResponse.json(
@@ -222,7 +238,13 @@ export async function POST(request: Request) {
     return response;
 
   } catch (error) {
-    console.error("Login API Error:", error);
+    if (error instanceof AuthStoreUnavailableError) {
+      return NextResponse.json(
+        { error: "Authentication service is temporarily unavailable. Try again later." },
+        { status: 503 }
+      );
+    }
+    console.error("Login API Error:", error instanceof Error ? error.name : "unknown");
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }

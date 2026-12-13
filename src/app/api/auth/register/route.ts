@@ -5,6 +5,7 @@ import { User } from "@/lib/types";
 import { signAuthToken, AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/jwt";
 import { hashPassword } from "@/lib/password";
 import { getClientMeta } from "@/lib/requestMeta";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export async function POST(request: Request) {
   try {
@@ -21,6 +22,16 @@ export async function POST(request: Request) {
       agreedTerms,
       packageTier = "Free" 
     } = body;
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "auth.register",
+      limit: 10,
+      windowMs: 60 * 60 * 1000,
+      account: typeof username === "string" ? username : Array.isArray(emails) ? emails[0] : null,
+      accountLimit: 5,
+      accountWindowMs: 60 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     if (!username || !fullName || !dob || !emails?.length) {
       return NextResponse.json({ error: "Missing required registration fields (username, full name, DOB, and primary email)." }, { status: 400 });

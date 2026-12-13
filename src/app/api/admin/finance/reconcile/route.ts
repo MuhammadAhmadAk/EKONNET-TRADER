@@ -42,7 +42,10 @@ export async function GET() {
         refundedDeposits,
         totalWithdrawals,
         pendingWithdrawals,
-        discrepanciesDetected: 0,
+        // This endpoint counts documents only; it does not compare wallet
+        // balances, so no discrepancy verdict is asserted.
+        discrepanciesDetected: null,
+        method: "document_counts_only",
       },
     });
   } catch (error) {

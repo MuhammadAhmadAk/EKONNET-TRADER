@@ -1,30 +1,40 @@
 // Web Crypto-based Enterprise JWT Engine
 // Fully compatible with Next.js Edge Runtime (middleware) and Node.js Server Runtime
 
-// The secret MUST come from the environment in production. The development
-// fallback exists only so local builds work; any token signed with it is
-// rejected once NODE_ENV=production and JWT_SECRET is configured.
-const DEV_FALLBACK_SECRET = "ekonnet_local_dev_only_secret_do_not_use_in_production";
-const KNOWN_LEGACY_DEFAULT = "ekonnet_sovereign_jwt_secret_key_production_2026_vault_sec_999!";
-const CONFIGURED_SECRET = (process.env.JWT_SECRET || "").trim();
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
+// The signing key MUST come from the environment. There is no development
+// fallback: a missing, short, or previously published secret disables all
+// session signing and verification instead of silently trusting a default.
+const MIN_SECRET_LENGTH = 32;
+// Fingerprint of the historical published default. The value itself must never
+// return to the source tree; comparing a digest blocks accidental reuse.
+const LEGACY_DEFAULT_SHA256_B64URL = "ZYqHhK1FcwmtMlZZH6Puz0DsPqdN3CSaT8xwG3w5rtY";
 
-function resolveSecret(): string {
-  if (CONFIGURED_SECRET && CONFIGURED_SECRET !== KNOWN_LEGACY_DEFAULT) {
-    return CONFIGURED_SECRET;
+export class JwtConfigError extends Error {
+  code = "JWT_CONFIG_INVALID";
+  constructor() {
+    super("Session signing is not configured with a private secret.");
+    this.name = "JwtConfigError";
   }
-  // Fail closed in production: missing/placeholder secret means no token can be
-  // signed or verified, instead of silently trusting the published default.
-  if (IS_PRODUCTION) {
-    throw new Error(
-      "JWT_SECRET is not configured with a private value. Refusing to sign or verify tokens."
-    );
+}
+
+async function resolveSecret(): Promise<string> {
+  const secret = (process.env.JWT_SECRET || "").trim();
+  if (secret.length < MIN_SECRET_LENGTH) {
+    throw new JwtConfigError();
   }
-  return DEV_FALLBACK_SECRET;
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(secret)
+  );
+  if (base64UrlEncode(new Uint8Array(digest)) === LEGACY_DEFAULT_SHA256_B64URL) {
+    throw new JwtConfigError();
+  }
+  return secret;
 }
 
 export const AUTH_COOKIE_NAME = "ekonnet_auth_token";
 export const AUTH_ADMIN_COOKIE_NAME = "ekonnet_admin_token";
+export const AUTH_ADMIN_ENROLLMENT_COOKIE_NAME = "ekonnet_admin_enrollment_token";
 
 export interface AuthTokenPayload {
   userId: string;
@@ -34,6 +44,9 @@ export interface AuthTokenPayload {
   email?: string;
   kycStatus?: string;
   packageTier?: string;
+  // Enrollment tokens only authorize the 2FA enrollment endpoints. Every other
+  // verifier rejects them unless it explicitly opts in.
+  enrollmentOnly?: boolean;
   exp?: number;
   iat?: number;
 }
@@ -64,7 +77,7 @@ function base64UrlDecode(str: string): Uint8Array {
 
 async function getHmacKey(): Promise<CryptoKey> {
   const enc = new TextEncoder();
-  const keyData = enc.encode(resolveSecret());
+  const keyData = enc.encode(await resolveSecret());
   return await crypto.subtle.importKey(
     "raw",
     keyData,
@@ -108,7 +121,10 @@ export async function signAuthToken(payload: AuthTokenPayload, expiresInSeconds 
  * Cryptographically verify an incoming JWT token
  * Validates HMAC-SHA256 signature and checks expiry time
  */
-export async function verifyAuthToken(token: string): Promise<AuthTokenPayload | null> {
+export async function verifyAuthToken(
+  token: string,
+  options: { allowEnrollment?: boolean } = {}
+): Promise<AuthTokenPayload | null> {
   try {
     if (!token || typeof token !== "string") return null;
     const parts = token.split(".");
@@ -116,6 +132,18 @@ export async function verifyAuthToken(token: string): Promise<AuthTokenPayload |
 
     const [headerB64, payloadB64, signatureB64] = parts;
     const enc = new TextEncoder();
+
+    // Pin the algorithm on verification. Without this check a token whose
+    // header advertises another algorithm (e.g. "none") would rely only on the
+    // signature failing, which is fragile against future refactors.
+    let header: { alg?: string };
+    try {
+      header = JSON.parse(new TextDecoder().decode(base64UrlDecode(headerB64)));
+    } catch {
+      return null;
+    }
+    if (header.alg !== "HS256") return null;
+
     const message = `${headerB64}.${payloadB64}`;
     const signatureBytes = base64UrlDecode(signatureB64);
 
@@ -131,6 +159,20 @@ export async function verifyAuthToken(token: string): Promise<AuthTokenPayload |
 
     const payloadJson = new TextDecoder().decode(base64UrlDecode(payloadB64));
     const payload = JSON.parse(payloadJson) as AuthTokenPayload;
+
+    // Session tokens never carry issuer, audience, or purpose claims. Reject
+    // them so an SSO token (even with a misconfigured shared secret) cannot be
+    // replayed as a customer or admin session cookie.
+    const claims = payload as unknown as Record<string, unknown>;
+    if ("iss" in claims || "aud" in claims || "purpose" in claims) {
+      return null;
+    }
+
+    // Enrollment-only tokens are deliberately unusable as sessions. Only the
+    // 2FA enrollment endpoints opt in to accepting them.
+    if (payload.enrollmentOnly === true && options.allowEnrollment !== true) {
+      return null;
+    }
 
     // Check expiration
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
@@ -163,4 +205,13 @@ export const AUTH_ADMIN_COOKIE_OPTIONS = {
   sameSite: "lax" as const,
   path: "/",
   maxAge: 7 * 24 * 60 * 60, // 7 days in seconds
+};
+
+export const AUTH_ADMIN_ENROLLMENT_COOKIE_OPTIONS = {
+  name: AUTH_ADMIN_ENROLLMENT_COOKIE_NAME,
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  path: "/",
+  maxAge: 10 * 60, // enrollment must finish within 10 minutes
 };

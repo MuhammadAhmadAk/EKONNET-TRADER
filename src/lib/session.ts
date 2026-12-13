@@ -19,29 +19,23 @@ export async function getSessionPayload(): Promise<AuthTokenPayload | null> {
 
 /**
  * Retrieve and verify the current administrative session's JWT payload.
- * Checks dedicated AUTH_ADMIN_COOKIE_NAME first, with fallback to AUTH_COOKIE_NAME.
+ * Only the dedicated admin cookie is accepted: the admin cookie is issued
+ * exclusively by the 2FA-enforcing admin login, so a customer session can
+ * never be promoted into an administrative session.
  */
 export async function getAdminSessionPayload(): Promise<AuthTokenPayload | null> {
   try {
     const cookieStore = cookies();
-    // 1. Check dedicated admin cookie
     const adminToken = cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value;
-    if (adminToken) {
-      const payload = await verifyAuthToken(adminToken);
-      if (payload && (payload.role === "master_admin" || payload.role === "management" || payload.role === "staff")) {
-        return payload;
-      }
-    }
+    if (!adminToken) return null;
 
-    // 2. Fallback to auth cookie if user role has administrative clearance
-    const fallbackToken = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-    if (fallbackToken) {
-      const payload = await verifyAuthToken(fallbackToken);
-      if (payload && (payload.role === "master_admin" || payload.role === "management" || payload.role === "staff")) {
-        return payload;
-      }
+    const payload = await verifyAuthToken(adminToken);
+    if (
+      payload &&
+      (payload.role === "master_admin" || payload.role === "management" || payload.role === "staff")
+    ) {
+      return payload;
     }
-
     return null;
   } catch (error) {
     return null;

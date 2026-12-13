@@ -35,11 +35,14 @@ interface DepositItem {
   transactionRef: string;
   status: "PENDING" | "APPROVED" | "REJECTED";
   cvVerification?: {
-    status: "PASS" | "WARN" | "FAIL";
-    confidenceScore: number;
-    sharpnessScore: number;
+    status: "VERIFIED" | "REJECTED" | "UNVERIFIED" | "ERROR" | "MANUAL_REVIEW_REQUIRED";
+    confidenceScore?: number;
+    sharpnessScore?: number;
     details: string;
     verifiedAt: string;
+    advisory?: boolean;
+    source?: string;
+    reason?: string;
   };
   createdAt: string;
 }
@@ -438,7 +441,7 @@ export default function PaymentsPage() {
                     </div>
                     {submissionResult.cvVerification && (
                       <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-300">
-                        Python Forensic Score: {submissionResult.cvVerification.confidenceScore}% Clarity ({submissionResult.cvVerification.status}) &bull; Staff clearing in progress.
+                        Advisory image check: {submissionResult.cvVerification.confidenceScore ?? 0}% confidence ({submissionResult.cvVerification.status}) &bull; Manual staff review required.
                       </div>
                     )}
                   </div>
@@ -567,8 +570,8 @@ export default function PaymentsPage() {
                         </td>
                         <td className="py-3 px-4">
                           {dep.cvVerification ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                              ✓ {dep.cvVerification.confidenceScore}% Clarity ({dep.cvVerification.status})
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                              Advisory ({dep.cvVerification.status})
                             </span>
                           ) : (
                             <span className="text-[10px] text-slate-400">Standard Wire</span>

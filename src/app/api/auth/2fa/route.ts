@@ -2,9 +2,52 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import crypto from "crypto";
 import { getDatabase } from "@/lib/mongodb";
-import { verifyAuthToken, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import {
+  verifyAuthToken,
+  AUTH_COOKIE_NAME,
+  AUTH_ADMIN_COOKIE_NAME,
+  AUTH_ADMIN_ENROLLMENT_COOKIE_NAME,
+  AuthTokenPayload,
+} from "@/lib/jwt";
+import { isPrivilegedAdminRole } from "@/lib/adminTwoFactor";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
+
+function verifyEnrollmentSessionToken(
+  token: string | undefined,
+  allowEnrollment = false
+): Promise<AuthTokenPayload | null> {
+  return token ? verifyAuthToken(token, { allowEnrollment }) : Promise.resolve(null);
+}
+
+async function resolveEnrollmentSession(): Promise<AuthTokenPayload | null> {
+  const cookieStore = cookies();
+  const customer = await verifyEnrollmentSessionToken(cookieStore.get(AUTH_COOKIE_NAME)?.value);
+  if (customer?.userId) return customer;
+
+  // Admins enroll through the dedicated admin cookie so privileged accounts
+  // can satisfy the required-enrollment policy before the next login.
+  const admin = await verifyEnrollmentSessionToken(cookieStore.get(AUTH_ADMIN_COOKIE_NAME)?.value);
+  if (admin?.userId && isPrivilegedAdminRole(admin.role)) {
+    return admin;
+  }
+
+  // A password-only admin login yields a restricted token whose only purpose
+  // is completing enrollment. It never authorizes console or admin API access.
+  const enrollment = await verifyEnrollmentSessionToken(
+    cookieStore.get(AUTH_ADMIN_ENROLLMENT_COOKIE_NAME)?.value,
+    true
+  );
+  if (
+    enrollment?.userId &&
+    enrollment.enrollmentOnly === true &&
+    isPrivilegedAdminRole(enrollment.role)
+  ) {
+    return enrollment;
+  }
+  return null;
+}
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -54,24 +97,32 @@ function verifyTotp(secret: string, code: string): boolean {
   return false;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const token = cookies().get(AUTH_COOKIE_NAME)?.value;
-    if (!token) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    const payload = await verifyAuthToken(token);
-    if (!payload?.userId) return NextResponse.json({ success: false, error: "Invalid session" }, { status: 401 });
+    const payload = await resolveEnrollmentSession();
+    if (!payload?.userId) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "auth.2fa.enroll",
+      limit: 10,
+      windowMs: 60 * 1000,
+      account: payload.userId,
+      accountLimit: 5,
+      accountWindowMs: 10 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
+
+    const db = await getDatabase();
+    if (!db) return NextResponse.json({ success: false, error: "Database unavailable" }, { status: 503 });
 
     const secret = generateBase32Secret(20);
     const label = encodeURIComponent(`Ekonnet:${payload.email || payload.userId}`);
     const otpauthUri = `otpauth://totp/${label}?secret=${secret}&issuer=Ekonnet&algorithm=SHA1&digits=6&period=30`;
 
-    const db = await getDatabase();
-    if (db) {
-      await db.collection("users").updateOne(
-        { id: payload.userId },
-        { $set: { pendingTwoFactorSecret: secret, updatedAt: new Date().toISOString() } }
-      );
-    }
+    await db.collection("users").updateOne(
+      { id: payload.userId },
+      { $set: { pendingTwoFactorSecret: secret, updatedAt: new Date().toISOString() } }
+    );
 
     return NextResponse.json({ success: true, otpauthUri, secret });
   } catch (error) {
@@ -82,10 +133,18 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const token = cookies().get(AUTH_COOKIE_NAME)?.value;
-    if (!token) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    const payload = await verifyAuthToken(token);
-    if (!payload?.userId) return NextResponse.json({ success: false, error: "Invalid session" }, { status: 401 });
+    const payload = await resolveEnrollmentSession();
+    if (!payload?.userId) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "auth.2fa.verify",
+      limit: 10,
+      windowMs: 60 * 1000,
+      account: payload.userId,
+      accountLimit: 5,
+      accountWindowMs: 10 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     const body = await req.json();
     const code = String(body.code || "").trim();
@@ -128,11 +187,13 @@ export async function POST(req: NextRequest) {
       timestamp: now,
     });
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       message: "2FA enabled successfully. Save your recovery codes securely.",
       recoveryCodes,
     });
+    response.cookies.delete(AUTH_ADMIN_ENROLLMENT_COOKIE_NAME);
+    return response;
   } catch (error) {
     console.error("POST /api/auth/2fa error:", error);
     return NextResponse.json({ success: false, error: "Failed to verify 2FA" }, { status: 500 });

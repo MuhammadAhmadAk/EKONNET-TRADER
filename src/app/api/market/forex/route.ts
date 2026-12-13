@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,13 @@ const FALLBACK_RATES: Record<string, number> = {
 
 export async function GET(req: NextRequest) {
   try {
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "market.forex",
+      limit: 120,
+      windowMs: 60 * 1000,
+    });
+    if (limited.response) return limited.response;
+
     const { searchParams } = new URL(req.url);
     const base = (searchParams.get("base") || "USD").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 5) || "USD";
 

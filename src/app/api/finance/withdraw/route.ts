@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDatabase } from "@/lib/mongodb";
 import { verifyAuthToken, AUTH_COOKIE_NAME, AUTH_ADMIN_COOKIE_NAME } from "@/lib/jwt";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,16 @@ export async function POST(req: NextRequest) {
     if (!payload?.userId) {
       return NextResponse.json({ success: false, error: "Invalid session" }, { status: 401 });
     }
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "finance.withdraw",
+      limit: 10,
+      windowMs: 60_000,
+      account: payload.userId,
+      accountLimit: 5,
+      accountWindowMs: 10 * 60_000,
+    });
+    if (limited.response) return limited.response;
 
     const body = await req.json();
     const currency = String(body.currency || "USD").toUpperCase();

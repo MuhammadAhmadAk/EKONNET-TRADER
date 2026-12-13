@@ -1,5 +1,5 @@
 import { getLedgerDb, getIamDb } from "../database";
-import { DepositRequestRecord, LedgerJournalRecord, WalletRecord } from "../database/schema";
+import type { DepositRequestRecord, LedgerJournalRecord, WalletRecord } from "../database/schema";
 import { verifyReceiptWithPython } from "../pythonBridge";
 
 /**
@@ -19,10 +19,10 @@ let memoryDeposits: DepositRequestRecord[] = [
     transactionRef: "WIRE-REF-9928194",
     status: "PENDING",
     cvVerification: {
-      status: "PASS",
-      confidenceScore: 92,
-      sharpnessScore: 89,
-      details: "Official Standard Chartered wire slip detected. Sharpness and contrast optimal.",
+      status: "UNVERIFIED",
+      confidenceScore: 0,
+      sharpnessScore: 0,
+      details: "Seeded demo record. No automated verification evidence; manual review required.",
       verifiedAt: new Date().toISOString()
     },
     createdAt: new Date().toISOString()
@@ -41,7 +41,7 @@ export async function submitDepositRequest(payload: {
   const depositId = `DEP-${Date.now().toString().slice(-6)}`;
   
   // Call Python Microservice for Computer Vision verification if slip provided
-  let cvResult;
+  let cvResult: NonNullable<DepositRequestRecord["cvVerification"]>;
   if (payload.slipBase64) {
     const pyScan = await verifyReceiptWithPython({
       imageBase64: payload.slipBase64,
@@ -52,18 +52,25 @@ export async function submitDepositRequest(payload: {
     });
     cvResult = {
       status: pyScan.status,
-      confidenceScore: pyScan.confidence_score,
-      sharpnessScore: pyScan.clarity_score,
-      details: `Resolution ${pyScan.resolution}, clarity ${pyScan.clarity_score}%. Tampering risk: ${pyScan.tampering_risk}`,
+      confidenceScore: pyScan.confidence_score ?? 0,
+      sharpnessScore: pyScan.clarity_score ?? 0,
+      details: pyScan.reason
+        ? `Advisory image analysis only (${pyScan.reason}); manual review required.`
+        : `Advisory image analysis only; manual review required. Resolution ${pyScan.resolution || "unknown"}, clarity ${pyScan.clarity_score ?? "unknown"}%.`,
       verifiedAt: pyScan.processed_at,
+      advisory: true,
+      source: pyScan.source,
+      reason: pyScan.reason,
     };
   } else {
     cvResult = {
-      status: "PASS" as const,
-      confidenceScore: 90,
-      sharpnessScore: 85,
-      details: "Electronic payment reference registered.",
+      status: "UNVERIFIED",
+      confidenceScore: 0,
+      sharpnessScore: 0,
+      details: "No slip image supplied. Automated verification not performed; manual review required.",
       verifiedAt: new Date().toISOString(),
+      advisory: true,
+      source: "not_submitted",
     };
   }
 
@@ -106,10 +113,66 @@ export async function getPendingDeposits(): Promise<DepositRequestRecord[]> {
   return memoryDeposits;
 }
 
+export interface ManualVerificationDecision {
+  confirmed: boolean;
+  note: string;
+}
+
+export function evaluateDepositApproval(
+  dep: DepositRequestRecord,
+  manual: ManualVerificationDecision
+): { allowed: boolean; message: string } {
+  const verification = dep.cvVerification;
+  if (!verification) {
+    return {
+      allowed: false,
+      message:
+        "Approval blocked: this deposit has no verification record. Review the receipt evidence manually before crediting.",
+    };
+  }
+
+  switch (verification.status) {
+    case "VERIFIED":
+      return { allowed: true, message: "Verified receipt accepted." };
+    case "MANUAL_REVIEW_REQUIRED":
+      if (!manual.confirmed || manual.note.trim().length < 10) {
+        return {
+          allowed: false,
+          message:
+            "Approval blocked: advisory analysis requires an explicit manual review confirmation and a note (at least 10 characters).",
+        };
+      }
+      return { allowed: true, message: "Manual review recorded." };
+    case "UNVERIFIED":
+      return {
+        allowed: false,
+        message:
+          "Approval blocked: receipt verification was not performed or is unavailable. Obtain verifiable evidence before crediting.",
+      };
+    case "ERROR":
+      return {
+        allowed: false,
+        message:
+          "Approval blocked: receipt verification failed. A technical failure cannot be treated as payment confirmation.",
+      };
+    case "REJECTED":
+      return {
+        allowed: false,
+        message: "Approval blocked: the receipt was rejected during verification.",
+      };
+    default:
+      return {
+        allowed: false,
+        message: "Approval blocked: unrecognized verification state.",
+      };
+  }
+}
+
 export async function approveDeposit(
   depositId: string,
   staffName: string,
-  auditMeta?: { ip: string; country: string }
+  auditMeta?: { ip: string; country: string },
+  manualVerification: Partial<ManualVerificationDecision> = {}
 ): Promise<{ success: boolean; message: string }> {
   const deposits = await getPendingDeposits();
   const dep = deposits.find(d => d.id === depositId);
@@ -121,10 +184,27 @@ export async function approveDeposit(
     return { success: false, message: "Deposit request has already been approved." };
   }
 
+  const manual: ManualVerificationDecision = {
+    confirmed: manualVerification.confirmed === true,
+    note: String(manualVerification.note || "").trim(),
+  };
+  const decision = evaluateDepositApproval(dep, manual);
+  if (!decision.allowed) {
+    return { success: false, message: decision.message };
+  }
+
   const now = new Date().toISOString();
   dep.status = "APPROVED";
   dep.approvedBy = staffName;
   dep.processedAt = now;
+
+  if (dep.cvVerification && dep.cvVerification.status === "MANUAL_REVIEW_REQUIRED") {
+    dep.cvVerification.manualVerification = {
+      reviewedBy: staffName,
+      reviewedAt: now,
+      note: manual.note,
+    };
+  }
 
   // 1. Update Deposit Record in ekonnet_ledger
   try {

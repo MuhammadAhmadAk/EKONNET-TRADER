@@ -1,5 +1,5 @@
 import { getDatabase } from "./mongodb";
-import { User, StaffPermission, SupportTicket, InternalStaffNote, AuditLogItem } from "./types";
+import type { User, StaffPermission, SupportTicket, InternalStaffNote, AuditLogItem } from "./types";
 import { MOCK_USERS, MOCK_STAFF_PERMISSIONS, MOCK_SUPPORT_TICKETS, MOCK_AUDIT_LOGS } from "./mockData";
 
 // In-memory fallback caches
@@ -70,42 +70,99 @@ let memoryOffers: SettlementOffer[] = [
 ];
 
 // --- USERS ---
+
+export class AuthStoreUnavailableError extends Error {
+  code = "AUTH_STORE_UNAVAILABLE";
+  constructor() {
+    super("Authentication store is unavailable.");
+    this.name = "AuthStoreUnavailableError";
+  }
+}
+
+function mapUserDoc(u: any): User {
+  return {
+    id: u.id,
+    username: u.username,
+    password: u.password,
+    fullName: u.fullName,
+    role: u.role,
+    emails: u.emails || [u.email],
+    phones: u.phones || [u.phone],
+    dateOfBirth: u.dateOfBirth || "1990-01-01",
+    age: u.age || 30,
+    country: u.country || "Global",
+    city: u.city || "Hub",
+    kycStatus: u.kycStatus || "pending",
+    kycDocumentUrl: u.kycDocumentUrl,
+    kycNoteVerified: u.kycNoteVerified,
+    packageTier: u.packageTier || "Free",
+    isLocked: !!u.isLocked,
+    lockoutUntil: u.lockoutUntil,
+    failedLoginAttempts: u.failedLoginAttempts || 0,
+    twoFactorEnabled: !!u.twoFactorEnabled,
+    twoFactorType: u.twoFactorType || "totp",
+    createdAt: u.createdAt || new Date().toISOString(),
+    walletBalances: u.walletBalances || { USD: 0, BTC: 0, XRP: 0, ETH: 0, BCH: 0 }
+  };
+}
+
 export async function getUsers(): Promise<User[]> {
   try {
     const db = await getDatabase();
     if (db) {
       const dbUsers = await db.collection("users").find({}).toArray();
       if (dbUsers.length > 0) {
-        return dbUsers.map(u => ({
-          id: u.id,
-          username: u.username,
-          password: u.password,
-          fullName: u.fullName,
-          role: u.role,
-          emails: u.emails || [u.email],
-          phones: u.phones || [u.phone],
-          dateOfBirth: u.dateOfBirth || "1990-01-01",
-          age: u.age || 30,
-          country: u.country || "Global",
-          city: u.city || "Hub",
-          kycStatus: u.kycStatus || "pending",
-          kycDocumentUrl: u.kycDocumentUrl,
-          kycNoteVerified: u.kycNoteVerified,
-          packageTier: u.packageTier || "Free",
-          isLocked: !!u.isLocked,
-          lockoutUntil: u.lockoutUntil,
-          failedLoginAttempts: u.failedLoginAttempts || 0,
-          twoFactorEnabled: !!u.twoFactorEnabled,
-          twoFactorType: u.twoFactorType || "totp",
-          createdAt: u.createdAt || new Date().toISOString(),
-          walletBalances: u.walletBalances || { USD: 0, BTC: 0, XRP: 0, ETH: 0, BCH: 0 }
-        }));
+        return dbUsers.map(mapUserDoc);
       }
     }
   } catch (err) {
     console.warn("DB fallback: users", err);
   }
   return memoryUsers;
+}
+
+interface AuthLookupCollection {
+  findOne(filter: Record<string, unknown>): Promise<any>;
+}
+
+interface AuthLookupDb {
+  collection(name: string): AuthLookupCollection;
+}
+
+/**
+ * Authentication lookups must never use the in-memory demo users. When the
+ * database is unavailable the login path fails closed with a 503 instead of
+ * authenticating a seeded or stale in-process account.
+ */
+export async function getUserForAuthentication(
+  identifier: string,
+  dbOverride?: AuthLookupDb | null
+): Promise<User | null> {
+  if (!identifier) return null;
+
+  let db: AuthLookupDb | null;
+  if (dbOverride !== undefined) {
+    db = dbOverride;
+  } else {
+    try {
+      db = (await getDatabase()) as unknown as AuthLookupDb | null;
+    } catch {
+      throw new AuthStoreUnavailableError();
+    }
+  }
+  if (!db) throw new AuthStoreUnavailableError();
+
+  const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`^${escaped}$`, "i");
+
+  try {
+    const doc = await db.collection("users").findOne({
+      $or: [{ id: pattern }, { username: pattern }, { emails: pattern }],
+    });
+    return doc ? mapUserDoc(doc) : null;
+  } catch {
+    throw new AuthStoreUnavailableError();
+  }
 }
 
 export async function getUserById(identifier: string): Promise<User | null> {

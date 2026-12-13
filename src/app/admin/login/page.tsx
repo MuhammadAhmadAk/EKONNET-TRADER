@@ -13,13 +13,21 @@ import {
   Moon, 
   Loader2, 
   AlertOctagon, 
-  Layers
+  Layers,
+  KeyRound
 } from "lucide-react";
 
 export default function AdminManagementLoginPage() {
   const router = useRouter();
   const [adminToken, setAdminToken] = useState("");
   const [rootKey, setRootKey] = useState("");
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [requiresTwoFactor, setRequiresTwoFactor] = useState(false);
+  const [requiresEnrollment, setRequiresEnrollment] = useState(false);
+  const [enrollmentSecret, setEnrollmentSecret] = useState("");
+  const [enrollmentCode, setEnrollmentCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [isEnrolling, setIsEnrolling] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [isAuthorizing, setIsAuthorizing] = useState(false);
@@ -87,14 +95,29 @@ export default function AdminManagementLoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           identifier: adminToken.trim(),
-          password: rootKey
+          password: rootKey,
+          twoFactorCode: twoFactorCode.trim() || undefined
         })
       });
 
       const data = await res.json();
 
       if (!res.ok) {
-        setError(data.error || "Authentication failed. Access denied to Management Root.");
+        if (data.requires2FAEnrollment) {
+          setRequiresEnrollment(true);
+          setRequiresTwoFactor(false);
+          setError(data.error || "Two-factor authentication enrollment is required before administrative access.");
+        } else if (data.requires2FA) {
+          setRequiresTwoFactor(true);
+          setRequiresEnrollment(false);
+          setError(
+            twoFactorCode.trim()
+              ? "Invalid authentication code. Enter a fresh 6-digit code or a recovery code."
+              : "Two-factor authentication is enabled. Enter your 6-digit code or a recovery code."
+          );
+        } else {
+          setError(data.error || "Authentication failed. Access denied to Management Root.");
+        }
         setIsAuthorizing(false);
         return;
       }
@@ -119,6 +142,55 @@ export default function AdminManagementLoginPage() {
     } catch (err) {
       setError("Network error connecting to management auth service.");
       setIsAuthorizing(false);
+    }
+  };
+
+  const handleStartEnrollment = async () => {
+    setError("");
+    setIsEnrolling(true);
+    try {
+      const res = await fetch("/api/auth/2fa");
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Unable to start two-factor enrollment.");
+      }
+      setEnrollmentSecret(String(data.secret || ""));
+      setEnrollmentCode("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to start two-factor enrollment.");
+    } finally {
+      setIsEnrolling(false);
+    }
+  };
+
+  const handleCompleteEnrollment = async () => {
+    if (!/^\d{6}$/.test(enrollmentCode.trim())) {
+      setError("Enter the 6-digit code currently shown in your authenticator app.");
+      return;
+    }
+    setError("");
+    setIsEnrolling(true);
+    try {
+      const res = await fetch("/api/auth/2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: enrollmentCode.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "The authenticator code could not be verified.");
+      }
+      setRecoveryCodes(Array.isArray(data.recoveryCodes) ? data.recoveryCodes : []);
+      setEnrollmentSecret("");
+      setEnrollmentCode("");
+      setRequiresEnrollment(false);
+      setRequiresTwoFactor(true);
+      setTwoFactorCode("");
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The authenticator code could not be verified.");
+    } finally {
+      setIsEnrolling(false);
     }
   };
 
@@ -246,21 +318,108 @@ export default function AdminManagementLoginPage() {
               </button>
             </div>
 
+            {requiresTwoFactor && (
+              <div className="relative flex items-center">
+                <div className="absolute left-3.5 text-slate-400 dark:text-slate-500 pointer-events-none">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={twoFactorCode}
+                  onChange={(e) => setTwoFactorCode(e.target.value)}
+                  placeholder="6-digit authenticator or recovery code"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-[8px] bg-slate-100/80 dark:bg-black/35 border border-slate-200/70 dark:border-white/10 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-black/50 focus:border-orange-500/60 focus:ring-1 focus:ring-orange-500/20 transition"
+                />
+              </div>
+            )}
+
+            {requiresEnrollment && (
+              <div className="rounded-[8px] border border-orange-500/30 bg-orange-500/5 p-3 space-y-2">
+                <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
+                  Two-factor authentication is mandatory for administrative roles. Set it up once, then sign in with the 6-digit code.
+                </p>
+                {!enrollmentSecret ? (
+                  <button
+                    type="button"
+                    onClick={handleStartEnrollment}
+                    disabled={isEnrolling}
+                    className="w-full py-2 rounded-[8px] border border-orange-500/40 text-orange-700 dark:text-orange-300 text-xs font-bold hover:bg-orange-500/10 transition disabled:opacity-50"
+                  >
+                    {isEnrolling ? "Preparing..." : "Set up authenticator app"}
+                  </button>
+                ) : (
+                  <>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Add this secret to your authenticator app (TOTP, 6 digits, 30 seconds):
+                    </p>
+                    <code className="block px-2 py-1.5 rounded-[4px] bg-slate-100 dark:bg-black/40 font-mono text-[11px] text-slate-800 dark:text-slate-200 break-all">
+                      {enrollmentSecret}
+                    </code>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      autoFocus
+                      value={enrollmentCode}
+                      onChange={(e) => setEnrollmentCode(e.target.value)}
+                      placeholder="6-digit code from the app"
+                      className="w-full px-3 py-2 rounded-[8px] bg-slate-100/80 dark:bg-black/35 border border-slate-200/70 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-orange-500/60 focus:ring-1 focus:ring-orange-500/20 transition"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCompleteEnrollment}
+                      disabled={isEnrolling}
+                      className="w-full py-2 rounded-[8px] bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold transition disabled:opacity-50"
+                    >
+                      {isEnrolling ? "Verifying..." : "Verify and enable 2FA"}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {recoveryCodes.length > 0 && (
+              <div className="rounded-[8px] border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Save these recovery codes now. They are shown only once.
+                </p>
+                <div className="grid grid-cols-2 gap-1 font-mono text-[10px] text-slate-700 dark:text-slate-200">
+                  {recoveryCodes.map((code) => (
+                    <span key={code} className="px-1.5 py-1 rounded-[4px] bg-white/70 dark:bg-black/30">
+                      {code}
+                    </span>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRecoveryCodes([])}
+                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+                >
+                  I have saved these codes
+                </button>
+              </div>
+            )}
+
             {/* Main Primary Action Button - 8px radius */}
-            <button
-              type="submit"
-              disabled={isAuthorizing}
-              className="w-full py-3 rounded-[8px] bg-[#1e232e] hover:bg-black dark:bg-gradient-to-r dark:from-orange-500 dark:to-rose-500 dark:hover:from-orange-600 dark:hover:to-rose-600 text-white font-bold text-xs tracking-wide shadow-md shadow-black/15 dark:shadow-orange-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-50 mt-1 cursor-pointer"
-            >
-              {isAuthorizing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
-                  <span>Authorizing Clearance...</span>
-                </>
-              ) : (
-                <span>Authorize &amp; Get Started</span>
-              )}
-            </button>
+            {!requiresEnrollment && (
+              <button
+                type="submit"
+                disabled={isAuthorizing}
+                className="w-full py-3 rounded-[8px] bg-[#1e232e] hover:bg-black dark:bg-gradient-to-r dark:from-orange-500 dark:to-rose-500 dark:hover:from-orange-600 dark:hover:to-rose-600 text-white font-bold text-xs tracking-wide shadow-md shadow-black/15 dark:shadow-orange-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-50 mt-1 cursor-pointer"
+              >
+                {isAuthorizing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
+                    <span>Authorizing Clearance...</span>
+                  </>
+                ) : (
+                  <span>Authorize &amp; Get Started</span>
+                )}
+              </button>
+            )}
 
           </form>
 
@@ -282,7 +441,7 @@ export default function AdminManagementLoginPage() {
 
       {/* Footer Info */}
       <footer className="relative z-20 text-center text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-600 font-mono py-1">
-        TLS 1.3 Hardware Enclave Encrypted &bull; Host Node VPS-DE-01 (82.165.10.77)
+        Traffic encrypted in transit (HTTPS/HSTS) &bull; Privileged access is logged
       </footer>
 
     </div>

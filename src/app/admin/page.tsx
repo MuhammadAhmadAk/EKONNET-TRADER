@@ -3,6 +3,12 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import SystemSettingsPanel from "@/components/admin/SystemSettingsPanel";
+import OverviewPanel from "@/components/admin/OverviewPanel";
+import TelemetryPanel from "@/components/admin/TelemetryPanel";
+import ReservesPanel from "@/components/admin/ReservesPanel";
+import DepositsPanel from "@/components/admin/DepositsPanel";
+import BackupsPanel from "@/components/admin/BackupsPanel";
 import {
   Activity,
   AlertOctagon,
@@ -72,15 +78,6 @@ type NavKey =
   | "audit" 
   | "settings"
   | "backups";
-
-interface SystemService {
-  name: string;
-  type: string;
-  port: number;
-  status: "Healthy" | "Degraded" | "Offline";
-  latency: string;
-  uptime: string;
-}
 
 export default function AdminPortalPage() {
   const router = useRouter();
@@ -407,18 +404,9 @@ export default function AdminPortalPage() {
   const [selectedKycUser, setSelectedKycUser] = useState<User | null>(null);
   const [activeTicket, setActiveTicket] = useState<SupportTicket | null>(MOCK_SUPPORT_TICKETS[0]);
   const [summarizedTicketId, setSummarizedTicketId] = useState<string | null>(null);
+  const [ticketSummaries, setTicketSummaries] = useState<Record<string, string>>({});
   const [internalNoteText, setInternalNoteText] = useState("");
   const [selectedNoteUser, setSelectedNoteUser] = useState<User | null>(null);
-
-  // System Services Telemetry
-  const services: SystemService[] = [
-    { name: "FastAPI Core Microservice", type: "Python 3.11", port: 8000, status: "Healthy", latency: "12ms", uptime: "99.98%" },
-    { name: "Matching & Routing Engine", type: "Next.js Edge API", port: 3000, status: "Healthy", latency: "4ms", uptime: "99.99%" },
-    { name: "P2P Settlement Vault", type: "Direct P2P Architecture", port: 5432, status: "Healthy", latency: "2ms", uptime: "100%" },
-    { name: "Primary Database Cluster", type: "PostgreSQL 16", port: 5432, status: "Healthy", latency: "1.2ms", uptime: "100%" },
-    { name: "Secondary Failover Node", type: "Plesk VPS Mirror", port: 8443, status: "Healthy", latency: "22ms", uptime: "99.95%" },
-    { name: "In-Memory Session Broker", type: "Redis 7 Alpine", port: 6379, status: "Healthy", latency: "0.6ms", uptime: "100%" },
-  ];
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -573,9 +561,30 @@ export default function AdminPortalPage() {
     }
   };
 
-  const handleSummarizeTicket = (ticketId: string) => {
-    setSummarizedTicketId(ticketId);
-    showToast("Gorelo AI conversation summary generated successfully .");
+  const handleSummarizeTicket = async (ticketId: string) => {
+    const ticket = tickets.find((t) => t.id === ticketId);
+    if (!ticket) return;
+
+    try {
+      const res = await fetch("/api/admin/tickets/summarize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: ticket.subject,
+          messages: ticket.messages.map((m) => ({ sender: m.senderName, text: m.text })),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.data?.summary) {
+        setTicketSummaries((prev) => ({ ...prev, [ticketId]: data.data.summary }));
+        setSummarizedTicketId(ticketId);
+        showToast("Advisory ticket summary generated (heuristic extract, manual review required).");
+      } else {
+        showToast(`Summary failed: ${data.error || "unknown error"}`);
+      }
+    } catch {
+      showToast("Network error generating ticket summary.");
+    }
   };
 
   const handleSaveInternalNote = () => {
@@ -598,6 +607,26 @@ export default function AdminPortalPage() {
   };
 
   const handleApproveDeposit = async (depositId: string) => {
+    const dep = depositsList.find((d) => d.id === depositId);
+    const verificationStatus = dep?.cvVerification?.status;
+
+    let manualVerificationConfirmed = false;
+    let manualVerificationNote = "";
+
+    if (verificationStatus === "MANUAL_REVIEW_REQUIRED") {
+      const note = window.prompt(
+        "Advisory image analysis cannot confirm this receipt.\nReview the slip manually, then enter a review note (at least 10 characters):"
+      );
+      if (note === null) return;
+      manualVerificationConfirmed = true;
+      manualVerificationNote = note.trim();
+    } else if (verificationStatus !== "VERIFIED") {
+      showToast(
+        "Approval blocked: this receipt has no successful verification state. Crediting requires verified evidence."
+      );
+      return;
+    }
+
     setIsApprovingDeposit(depositId);
     try {
       const res = await fetch("/api/finance/approve", {
@@ -605,7 +634,8 @@ export default function AdminPortalPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           depositId,
-          staffName: currentAdmin?.fullName || currentAdmin?.username || "Master Admin"
+          manualVerificationConfirmed,
+          manualVerificationNote
         })
       });
       const data = await res.json();
@@ -1046,594 +1076,31 @@ export default function AdminPortalPage() {
           {/* TAB 1: EXECUTIVE OVERVIEW DASHBOARD (TRADING & BUSINESS PRIORITIZED) */}
           {/* ========================================================================= */}
           {activeNav === "overview" && canAccessNav("overview") && (
-            <div className="space-y-6 max-w-7xl mx-auto">
-              {/* Stat Cards Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div 
-                  onClick={() => setActiveNav("users")}
-                  className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-2 cursor-pointer hover:border-orange-500/50 transition group"
-                >
-                  <div className="flex justify-between items-center text-slate-400 text-xs">
-                    <span className="group-hover:text-orange-500 transition-colors">Registered Traders</span>
-                    <Users className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                  </div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-white font-mono">{users.length || "1,428"}</div>
-                  <div className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
-                    <TrendingUp className="w-3 h-3" /> {users.filter(u => u.kycStatus === 'approved').length} Verified Traders
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-2">
-                  <div className="flex justify-between items-center text-slate-400 text-xs">
-                    <span>24h Platform Volume</span>
-                    <BarChart3 className="w-4 h-4 text-purple-400" />
-                  </div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-white font-mono">$4,892,100</div>
-                  <div className="text-[11px] text-emerald-400 flex items-center gap-1 font-semibold">
-                    <TrendingUp className="w-3 h-3" /> +8.7% P2P &amp; Spot Flow
-                  </div>
-                </div>
-
-                <div 
-                  onClick={() => { setActiveNav("deposits"); loadDeposits(); }}
-                  className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-2 cursor-pointer hover:border-orange-500/50 transition group"
-                >
-                  <div className="flex justify-between items-center text-slate-400 text-xs">
-                    <span className="group-hover:text-orange-500 transition-colors">Pending Deposits</span>
-                    <CreditCard className="w-4 h-4 text-orange-500" />
-                  </div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-white font-mono">
-                    {depositsList.filter(d => d.status === "PENDING").length} Slips
-                  </div>
-                  <div className="text-[11px] text-orange-500 font-semibold flex items-center gap-1">
-                    <Clock className="w-3 h-3" /> Bank Wire &amp; Crypto Clearing
-                  </div>
-                </div>
-
-                <div 
-                  onClick={() => setActiveNav("kyc")}
-                  className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-2 cursor-pointer hover:border-orange-500/50 transition group"
-                >
-                  <div className="flex justify-between items-center text-slate-400 text-xs">
-                    <span className="group-hover:text-orange-500 transition-colors">Pending KYC Dossiers</span>
-                    <FileCheck className="w-4 h-4 text-amber-400" />
-                  </div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-white font-mono">{pendingKycCount} Dossiers</div>
-                  <div className="text-[11px] text-amber-400 font-semibold flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3" /> Photo ID &amp; Handwritten Notes
-                  </div>
-                </div>
-              </div>
-
-              {/* ACTION CENTER: PENDING TASKS QUEUE (DEPOSITS & KYC) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                
-                {/* 1. Deposits Awaiting Clearance */}
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-white/5">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-[4px] bg-orange-500/10 text-orange-500">
-                        <CreditCard className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Deposit Clearance Queue</h3>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Manual wire and receipt submissions awaiting staff credit</p>
-                      </div>
-                    </div>
-                    <button 
-                      onClick={() => { setActiveNav("deposits"); loadDeposits(); }}
-                      className="text-xs text-orange-600 dark:text-orange-400 hover:text-orange-500 font-semibold"
-                    >
-                      View All Slips &rarr;
-                    </button>
-                  </div>
-
-                  {depositsList.filter(d => d.status === "PENDING").length === 0 ? (
-                    <div className="p-4 rounded-[4px] bg-emerald-500/5 border border-emerald-500/20 text-center space-y-2">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                      <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">All Deposits Cleared &amp; Settled</div>
-                      <div className="text-[11px] text-slate-500">Zero pending deposit slips in queue. Instant balance credits up to date.</div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {depositsList.filter(d => d.status === "PENDING").slice(0, 3).map((dep) => (
-                        <div key={dep.id} className="p-3.5 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-3">
-                          <div className="space-y-0.5">
-                            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                              <span>User: {dep.userId}</span>
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-orange-500/10 text-orange-500 font-bold uppercase">{dep.paymentMethod}</span>
-                            </div>
-                            <div className="text-[11px] text-slate-500 font-mono">
-                              Slip: <strong className="text-slate-800 dark:text-slate-200">{dep.id}</strong> • {new Date(dep.submittedAt).toLocaleTimeString()}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <div className="text-right">
-                              <div className="text-xs font-bold font-mono text-emerald-500">+{Number(dep.amount).toLocaleString()} {dep.currency}</div>
-                              <div className="text-[10px] text-amber-500 font-mono">PENDING</div>
-                            </div>
-                            <button
-                              disabled={isApprovingDeposit === dep.id}
-                              onClick={() => handleApproveDeposit(dep.id)}
-                              className="px-3 py-1.5 rounded-[4px] bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white font-bold text-[11px] tracking-wide transition shrink-0 disabled:opacity-50"
-                            >
-                              {isApprovingDeposit === dep.id ? "Approving..." : "Approve & Credit"}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. KYC Dossiers Awaiting Review */}
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-white/5">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-[4px] bg-amber-500/10 text-amber-500">
-                        <FileCheck className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Identity KYC Verification Queue</h3>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Government ID &amp; handwritten security notes awaiting review</p>
-                      </div>
-                    </div>
-                    <button 
-                      onClick={() => setActiveNav("kyc")}
-                      className="text-xs text-orange-600 dark:text-orange-400 hover:text-orange-500 font-semibold"
-                    >
-                      View All Dossiers &rarr;
-                    </button>
-                  </div>
-
-                  {users.filter(u => u.kycStatus === "pending").length === 0 ? (
-                    <div className="p-4 rounded-[4px] bg-emerald-500/5 border border-emerald-500/20 text-center space-y-2">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-                      <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">All KYC Dossiers Processed</div>
-                      <div className="text-[11px] text-slate-500">No customers are currently pending manual identity review.</div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {users.filter(u => u.kycStatus === "pending").slice(0, 3).map((u) => (
-                        <div key={u.id} className="p-3.5 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-3">
-                          <div className="space-y-0.5">
-                            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                              <span>{u.fullName || u.username}</span>
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-purple-500/10 text-purple-400 font-bold uppercase">{u.packageTier || "Standard"}</span>
-                            </div>
-                            <div className="text-[11px] text-slate-500 font-mono">
-                              ID: <strong className="text-slate-800 dark:text-slate-200">{u.id}</strong> • @{u.username} • {u.country || "Global"}
-                            </div>
-                          </div>
-                          <button
-                            onClick={() => { setSelectedKycUser(u); setActiveNav("kyc"); }}
-                            className="px-3 py-1.5 rounded-[4px] bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/20 text-orange-600 dark:text-orange-400 font-bold text-[11px] transition shrink-0"
-                          >
-                            Review Dossier
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 5 BASE PAIRS TREASURY RESERVES SNAPSHOT */}
-              <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-[4px] bg-emerald-500/10 text-emerald-500">
-                      <Coins className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Treasury Cold &amp; Hot Vault Reserves</h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Strict 1:1 backed liquidity reserves across the 5 core platform pairs</p>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={() => setActiveNav("reserves")}
-                    className="text-xs text-orange-600 dark:text-orange-400 hover:text-orange-500 font-semibold"
-                  >
-                    Manage Multi-Sig Vaults &rarr;
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 font-mono">
-                  <div className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1">
-                    <div className="text-[11px] text-slate-400 font-bold">USD Fiat Custody</div>
-                    <div className="text-lg font-black text-slate-900 dark:text-white">$4,250,000</div>
-                    <div className="text-[10px] text-emerald-400 font-bold">100% Backed (Escrow)</div>
-                  </div>
-
-                  <div className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1">
-                    <div className="text-[11px] text-amber-500 font-bold">Bitcoin (BTC)</div>
-                    <div className="text-lg font-black text-slate-900 dark:text-white">142.50 BTC</div>
-                    <div className="text-[10px] text-emerald-400 font-bold">Multi-Sig Cold Vault</div>
-                  </div>
-
-                  <div className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1">
-                    <div className="text-[11px] text-cyan-400 font-bold">Ripple (XRP)</div>
-                    <div className="text-lg font-black text-slate-900 dark:text-white">1,850,000 XRP</div>
-                    <div className="text-[10px] text-emerald-400 font-bold">Ledger Trustline Active</div>
-                  </div>
-
-                  <div className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1">
-                    <div className="text-[11px] text-purple-400 font-bold">Ethereum (ETH)</div>
-                    <div className="text-lg font-black text-slate-900 dark:text-white">820.00 ETH</div>
-                    <div className="text-[10px] text-emerald-400 font-bold">Multi-Sig Hot Pool</div>
-                  </div>
-
-                  <div className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1">
-                    <div className="text-[11px] text-emerald-400 font-bold">Bitcoin Cash (BCH)</div>
-                    <div className="text-lg font-black text-slate-900 dark:text-white">3,140.00 BCH</div>
-                    <div className="text-[10px] text-emerald-400 font-bold">Cold Vault Synced</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* RECENT AUDIT TRAIL STREAM */}
-              <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Database className="w-4 h-4 text-purple-400" />
-                    <span>Recent Administrative &amp; Trading Audit Events</span>
-                  </h3>
-                  <button 
-                    onClick={() => setActiveNav("audit")}
-                    className="text-xs text-orange-600 dark:text-orange-400 hover:text-orange-400 font-semibold"
-                  >
-                    View All Logs &rarr;
-                  </button>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs font-mono">
-                    <thead className="bg-slate-100 dark:bg-black/30 text-slate-600 dark:text-slate-400 uppercase text-[10px] border-b border-slate-200 dark:border-white/10">
-                      <tr>
-                        <th className="py-2.5 px-3">Event ID</th>
-                        <th className="py-2.5 px-3">Timestamp</th>
-                        <th className="py-2.5 px-3">Operator / User</th>
-                        <th className="py-2.5 px-3">Action Type</th>
-                        <th className="py-2.5 px-3">IP Address</th>
-                        <th className="py-2.5 px-3">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {auditLogs.slice(0, 4).map((log) => (
-                        <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.03] transition">
-                          <td className="py-2 px-3 text-orange-600 dark:text-orange-400 font-bold">{log.id}</td>
-                          <td className="py-2 px-3 text-slate-400">{log.timestamp.split("T")[1]?.slice(0, 8)}</td>
-                          <td className="py-2 px-3 text-slate-900 dark:text-white font-bold">{log.userId}</td>
-                          <td className="py-2 px-3 text-slate-700 dark:text-slate-300">{log.actionType}</td>
-                          <td className="py-2 px-3 text-slate-400">{log.ipAddress}</td>
-                          <td className="py-2 px-3">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                              {log.status.toUpperCase()}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* COMPACT DEVOPS & INFRASTRUCTURE STATUS RIBBON (PLACED AT BOTTOM) */}
-              <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/60 border border-slate-200/80 dark:border-white/10 shadow-sm flex flex-col md:flex-row items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-[4px] bg-slate-100 dark:bg-white/5 flex items-center justify-center text-slate-500">
-                    <Server className="w-4 h-4 text-emerald-400" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <span>Infrastructure Cluster</span>
-                      <span className="px-2 py-0.2 rounded-[4px] text-[9px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">100% ONLINE</span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      EU Master Node (82.165.10.77) • US Replica Mirror Synced • 6 Microservices Active
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setActiveNav("telemetry")}
-                  className="px-3 py-1.5 rounded-[4px] bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-slate-300 font-semibold text-xs flex items-center gap-1.5 transition whitespace-nowrap"
-                >
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>Open DevOps Hardware &amp; Telemetry &rarr;</span>
-                </button>
-              </div>
-            </div>
+            <OverviewPanel
+              users={users}
+              tickets={tickets}
+              depositsList={depositsList}
+              auditLogs={auditLogs}
+              pendingKycCount={pendingKycCount}
+              isApprovingDeposit={isApprovingDeposit}
+              setActiveNav={setActiveNav}
+              loadDeposits={loadDeposits}
+              handleApproveDeposit={handleApproveDeposit}
+              setSelectedKycUser={setSelectedKycUser}
+            />
           )}
-
-          {/* ========================================================================= */}
-          {/* TAB 2: LIVE TELEMETRY & SYSTEM NODES */}
-          {/* ========================================================================= */}
-          {activeNav === "telemetry" && (
-            <div className="space-y-6 max-w-7xl mx-auto">
-              <div className="flex justify-between items-center">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Live Cluster Telemetry & Failover Mirror</h2>
-                  <p className="text-xs text-slate-400">High-availability secondary backup server synchronization.</p>
-                </div>
-                <button
-                  onClick={() => showToast("Health heartbeat ping dispatched to all 6 nodes.")}
-                  className="px-3 py-1.5 bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white rounded-[4px] text-xs font-semibold flex items-center gap-1.5 transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> Ping Nodes
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-3">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-bold text-slate-900 dark:text-white">Primary Node: VPS-Plesk-EU #01</span>
-                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">ACTIVE MASTER</span>
-                  </div>
-                  <div className="space-y-2 text-xs font-mono text-slate-400">
-                    <div className="flex justify-between"><span>CPU Core Usage (8 vCPU):</span><span className="text-slate-900 dark:text-white font-bold">24.2%</span></div>
-                    <div className="flex justify-between"><span>RAM Allocated (32 GB):</span><span className="text-slate-900 dark:text-white font-bold">11.4 GB (35%)</span></div>
-                    <div className="flex justify-between"><span>NVMe Disk IOPS:</span><span className="text-slate-900 dark:text-white font-bold">14,200 IOPS</span></div>
-                    <div className="flex justify-between"><span>Database WAL Sync Delay:</span><span className="text-emerald-400 font-bold">0.00ms</span></div>
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-3">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="font-bold text-slate-900 dark:text-white">Secondary Backup Node: VPS-Plesk-US #02</span>
-                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">STANDBY REPLICA</span>
-                  </div>
-                  <div className="space-y-2 text-xs font-mono text-slate-400">
-                    <div className="flex justify-between"><span>Replication Latency:</span><span className="text-emerald-400 font-bold">18ms</span></div>
-                    <div className="flex justify-between"><span>Hot Standby Readiness:</span><span className="text-emerald-400 font-bold">100%</span></div>
-                    <div className="flex justify-between"><span>Automated Failover Trigger:</span><span className="text-slate-900 dark:text-white font-bold">&lt; 30 seconds</span></div>
-                    <div className="flex justify-between"><span>Nightly Cold Archive:</span><span className="text-slate-700 dark:text-slate-300 font-bold">02:00 UTC (Encrypted)</span></div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Service Cluster Health Matrix (Detailed DevOps View) */}
-              <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                    <span>Microservice Cluster &amp; Port Binding Matrix</span>
-                  </h3>
-                  <span className="text-xs text-slate-400 font-mono">Autoscaling Active</span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {services.map((svc) => (
-                    <div key={svc.name} className="p-4 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-2">
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <div className="text-xs font-bold text-slate-900 dark:text-white">{svc.name}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">{svc.type} &bull; Port {svc.port}</div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                          {svc.status}
-                        </span>
-                      </div>
-                      <div className="flex justify-between items-center text-[11px] font-mono text-slate-400 border-t border-slate-200 dark:border-white/10/80 pt-2">
-                        <span>Latency: <strong className="text-slate-800 dark:text-slate-200">{svc.latency}</strong></span>
-                        <span>Uptime: <strong className="text-emerald-400">{svc.uptime}</strong></span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* TAB 3: 5 BASE PAIRS RESERVES  */}
-          {/* ========================================================================= */}
+          {activeNav === "telemetry" && <TelemetryPanel />}
           {activeNav === "reserves" && (
-            <div className="space-y-6 max-w-7xl mx-auto">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">5 Core Base Pairs Liquidity Reserves</h2>
-                <p className="text-xs text-slate-400">All trades execute strictly across USD, BTC, XRP, ETH, and BCH liquidity pools.</p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                {[
-                  { pair: "USD", name: "US Dollar Fiat", balance: "$450,000.00", hot: "25%", cold: "75%", color: "text-emerald-400" },
-                  { pair: "BTC", name: "Bitcoin Vault", balance: "12.4500 BTC", hot: "15%", cold: "85%", color: "text-amber-400" },
-                  { pair: "XRP", name: "Ripple XRP Rail", balance: "185,400 XRP", hot: "30%", cold: "70%", color: "text-cyan-400" },
-                  { pair: "ETH", name: "Ethereum Pool", balance: "94.2000 ETH", hot: "20%", cold: "80%", color: "text-purple-400" },
-                  { pair: "BCH", name: "Bitcoin Cash", balance: "340.500 BCH", hot: "25%", cold: "75%", color: "text-emerald-300" },
-                ].map((pool) => (
-                  <div key={pool.pair} className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-3">
-                    <div className="flex justify-between items-center">
-                      <span className={`text-base font-black font-mono ${pool.color}`}>{pool.pair}</span>
-                    </div>
-                    <div>
-                      <div className="text-xs text-slate-400">{pool.name}</div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white font-mono mt-0.5">{pool.balance}</div>
-                    </div>
-                    <div className="pt-2 border-t border-slate-200 dark:border-white/10 text-[10px] font-mono text-slate-400 flex justify-between">
-                      <span>Hot: {pool.hot}</span>
-                      <span>Cold: {pool.cold}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ReservesPanel depositsList={depositsList} />
           )}
-
-          {/* ========================================================================= */}
-          {/* TAB 3.5: DEPOSITS & CLEARING LEDGER (PHASE 2)                              */}
-          {/* ========================================================================= */}
           {activeNav === "deposits" && (
-            <div className="space-y-6 max-w-7xl mx-auto">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Treasury Deposit Queue &amp; Automated Computer Vision Verification
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Modular multi-database clearing: automated Python receipt clarity scan, reference check, and 1-click double-entry wallet crediting.
-                  </p>
-                </div>
-                <button
-                  onClick={loadDeposits}
-                  className="px-3.5 py-2 rounded-[4px] bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2 transition cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Sync Ledger</span>
-                </button>
-              </div>
-
-              {/* Metric Highlights */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Deposits</div>
-                  <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">{depositsList.length} Slips</div>
-                  <div className="text-[11px] text-slate-500 font-mono">Recorded in ekonnet_ledger</div>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Pending Clearance</div>
-                  <div className="text-lg font-bold font-mono text-orange-600 dark:text-orange-400">
-                    {depositsList.filter(d => d.status === "PENDING").length} Pending
-                  </div>
-                  <div className="text-[11px] text-orange-500 font-semibold">Requires Staff Sign-off</div>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Python CV Engine</div>
-                  <div className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" /> 94.8% Pass
-                  </div>
-                  <div className="text-[11px] text-slate-400">OpenCV Laplacian Forensics</div>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Ledger Invariant</div>
-                  <div className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4" /> BALANCED
-                  </div>
-                  <div className="text-[11px] text-slate-400">Double-entry zero-loss check</div>
-                </div>
-              </div>
-
-              {/* Deposits Table */}
-              <div className="rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl overflow-hidden p-5 space-y-4">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-white/10 text-slate-400 dark:text-slate-500 text-[10px] font-mono uppercase tracking-wider">
-                        <th className="py-3 pr-4">DEPOSIT ID / DATE</th>
-                        <th className="py-3 px-4">TRADER</th>
-                        <th className="py-3 px-4">AMOUNT &amp; RAIL</th>
-                        <th className="py-3 px-4">TRANSACTION REF</th>
-                        <th className="py-3 px-4">PYTHON AI FORENSIC</th>
-                        <th className="py-3 px-4">STATUS</th>
-                        <th className="py-3 pl-4 text-right">ACTION</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-white/5 font-mono">
-                      {depositsList.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="py-8 text-center text-slate-400 text-xs">
-                            No deposit slips found in ledger queue.
-                          </td>
-                        </tr>
-                      ) : (
-                        depositsList.map((dep) => (
-                          <tr key={dep.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
-                            <td className="py-3.5 pr-4">
-                              <div className="font-bold text-slate-900 dark:text-white text-xs">{dep.id}</div>
-                              <div className="text-[10px] text-slate-400 font-sans">
-                                {dep.createdAt ? new Date(dep.createdAt).toLocaleString() : "Just now"}
-                              </div>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-sans">
-                              <div className="font-bold text-slate-800 dark:text-slate-200">{dep.userName}</div>
-                              <div className="text-[10px] font-mono text-slate-400">{dep.userId}</div>
-                            </td>
-
-                            <td className="py-3.5 px-4">
-                              <div className="font-bold text-emerald-600 dark:text-emerald-400 text-sm">
-                                +${dep.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })} {dep.currency}
-                              </div>
-                              <div className="text-[10px] text-slate-500 font-sans">{dep.paymentRail}</div>
-                            </td>
-
-                            <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
-                              <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-black/30 border border-slate-200 dark:border-white/10 text-xs">
-                                {dep.transactionRef}
-                              </span>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-sans">
-                              {dep.cvVerification ? (
-                                <div className="space-y-0.5">
-                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[10px] font-bold ${
-                                    dep.cvVerification.status === "PASS"
-                                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
-                                      : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
-                                  }`}>
-                                    ✓ {dep.cvVerification.confidenceScore}% Clarity ({dep.cvVerification.status})
-                                  </span>
-                                  <div className="text-[10px] text-slate-400 truncate max-w-[180px]">
-                                    {dep.cvVerification.details}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-slate-400">Standard Wire Slip</span>
-                              )}
-                            </td>
-
-                            <td className="py-3.5 px-4">
-                              <span className={`px-2.5 py-1 rounded-[4px] text-[10px] font-bold ${
-                                dep.status === "APPROVED"
-                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
-                                  : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 animate-pulse"
-                              }`}>
-                                {dep.status === "APPROVED" ? "APPROVED" : "PENDING CLEARING"}
-                              </span>
-                            </td>
-
-                            <td className="py-3.5 pl-4 text-right">
-                              {dep.status === "APPROVED" ? (
-                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 font-sans">
-                                  ✓ Cleared ({dep.approvedBy || "Master Admin"})
-                                </span>
-                              ) : (
-                                <button
-                                  onClick={() => handleApproveDeposit(dep.id)}
-                                  disabled={isApprovingDeposit === dep.id}
-                                  className="px-3.5 py-1.5 rounded-[4px] bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-                                >
-                                  {isApprovingDeposit === dep.id ? (
-                                    <>
-                                      <RefreshCw className="w-3 h-3 animate-spin" />
-                                      <span>Crediting...</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <CheckCircle2 className="w-3.5 h-3.5" />
-                                      <span>Approve &amp; Credit</span>
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <DepositsPanel
+              depositsList={depositsList}
+              isApprovingDeposit={isApprovingDeposit}
+              loadDeposits={loadDeposits}
+              handleApproveDeposit={handleApproveDeposit}
+            />
           )}
-
-          {/* ========================================================================= */}
-          {/* TAB 4: USERS & RBAC  */}
-          {/* ========================================================================= */}
           {activeNav === "users" && (
             <div className="space-y-6 max-w-7xl mx-auto">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -1816,8 +1283,8 @@ export default function AdminPortalPage() {
           {activeNav === "tickets" && (
             <div className="space-y-6 max-w-7xl mx-auto">
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">Gorelo-Style AI Support Desk</h2>
-                <p className="text-xs text-slate-400">Support ticketing system with Gorelo-style AI conversation summarization.</p>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Support Desk</h2>
+                <p className="text-xs text-slate-400">Conversation summaries are heuristic extracts for staff convenience; they never confirm a payment.</p>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1858,7 +1325,7 @@ export default function AdminPortalPage() {
                         className="px-3 py-1.5 rounded-[4px] bg-purple-600/20 text-purple-300 border border-purple-500/30 text-xs font-semibold flex items-center gap-1.5 hover:bg-purple-600/30 transition"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                        AI Summarize
+                        Summarize (advisory)
                       </button>
                     </div>
 
@@ -1866,10 +1333,12 @@ export default function AdminPortalPage() {
                       <div className="p-3 rounded-[4px] bg-purple-950/30 border border-purple-800/40 text-xs text-purple-200 space-y-1">
                         <div className="font-bold flex items-center gap-1.5 text-purple-300">
                           <Sparkles className="w-3.5 h-3.5" />
-                          Gorelo AI Summary :
+                          Advisory Summary
                         </div>
                         <p className="text-[11px] leading-relaxed">
-                          {activeTicket.aiSummary || "User submitted proof of Wire payment ($5,000 USD). Sender bank confirmed transit. Transaction verified against Wise API rail. Ready for manual approval or automated clearing."}
+                          {ticketSummaries[activeTicket.id] ||
+                            activeTicket.aiSummary ||
+                            "No advisory summary generated for this ticket."}
                         </p>
                       </div>
                     )}
@@ -1936,328 +1405,31 @@ export default function AdminPortalPage() {
           {/* TAB 9: SETTINGS & EMERGENCY CONTROLS  */}
           {/* ========================================================================= */}
           {activeNav === "settings" && (
-            <div className="space-y-6 max-w-7xl mx-auto">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">Platform Settings & Emergency Lockdown Controls</h2>
-                <p className="text-xs text-slate-400">EMERGENCY killswitches, 2FA hardware policies, and Plesk server failovers.</p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                  <div className="flex items-center gap-2 text-sm font-bold text-white">
-                    <ShieldAlert className="w-4 h-4 text-rose-400" />
-                    <span>Emergency Master Killswitch </span>
-                  </div>
-                  <p className="text-xs text-slate-400">
-                    Immediately suspends all outbound funds withdrawal requests, P2P releases, and external CEX order routing.
-                  </p>
-                  <button
-                    onClick={handleEmergencyFreezeToggle}
-                    className={`w-full py-2.5 rounded-[4px] font-bold text-xs transition ${
-                      emergencyLockActive
-                        ? "bg-rose-600 hover:bg-rose-500 text-white"
-                        : "bg-rose-600/20 text-rose-400 border border-rose-500/30 hover:bg-rose-600/30"
-                    }`}
-                  >
-                    {emergencyLockActive ? "LIFT EMERGENCY FREEZE" : "ENGAGE EMERGENCY FREEZE NOW"}
-                  </button>
-                </div>
-
-                <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm backdrop-blur-xl space-y-4">
-                  <div className="flex items-center gap-2 text-sm font-bold text-white">
-                    <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                    <span>Security & 2FA Enforcement </span>
-                  </div>
-                  <p className="text-xs text-slate-400">
-                    Enforces 30-minute lockout after 3 failed login attempts and mandates TOTP hardware authenticator for all staff.
-                  </p>
-                  <button
-                    onClick={() => showToast("Strict 2FA enforcement confirmed active across all staff.")}
-                    className="w-full py-2.5 rounded-[4px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-semibold text-xs border border-slate-700 transition"
-                  >
-                    Enforce Staff 2FA Policy
-                  </button>
-                </div>
-              </div>
-            </div>
+            <SystemSettingsPanel
+              emergencyLockActive={emergencyLockActive}
+              onEmergencyFreezeToggle={handleEmergencyFreezeToggle}
+              onShowToast={showToast}
+            />
           )}
 
           {/* ========================================================================= */}
           {/* TAB 10: READ-ONLY REAL-TIME BACKUP & RECOVERY MONITOR                      */}
           {/* ========================================================================= */}
           {activeNav === "backups" && (
-            <div className="space-y-4 max-w-7xl mx-auto">
-              {/* Top Header */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <HardDrive className="w-4 h-4 text-orange-500" />
-                      <span>Ekonnet Automated Backup &amp; DB Snapshot Monitor</span>
-                    </h2>
-                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center gap-1">
-                      <Lock className="w-3 h-3" /> READ-ONLY ISOLATED FEED
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Live telemetry for daily (24h) MongoDB + MariaDB snapshots, daily encrypted archives, SHA-256 verification, and storage health. Vault stays strictly root-locked (`0700`).
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => setBackupAutoPoll(!backupAutoPoll)}
-                    className={`px-2.5 py-1.5 rounded-[4px] text-[11px] font-mono font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
-                      backupAutoPoll
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-500"
-                        : "bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500"
-                    }`}
-                    title="Auto-refresh every 15 seconds"
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full ${backupAutoPoll ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
-                    <span>{backupAutoPoll ? "Live 15s Poll ON" : "Live Poll OFF"}</span>
-                  </button>
-
-                  <button
-                    onClick={() => loadBackupStatus(false)}
-                    disabled={backupLoading}
-                    className="px-3 py-1.5 rounded-[4px] bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${backupLoading ? "animate-spin" : ""}`} />
-                    <span>Refresh</span>
-                  </button>
-                </div>
-              </div>
-
-              {backupFeedAvailable === false && (
-                <div className="p-4 rounded-[4px] bg-amber-500/10 border border-amber-500/30 text-xs text-amber-600 dark:text-amber-300 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{backupFeedReason || "Backup telemetry feed is not available on this host."}</span>
-                </div>
-              )}
-
-              {backupData && (
-                <>
-                  {/* 4 Compact Tier Summary Cards */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {/* Daily DB Snapshots (24h) */}
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1.5">
-                      <div className="flex justify-between items-center text-[11px] text-slate-400">
-                        <span>Daily DB Backups (24h)</span>
-                        <Database className="w-4 h-4 text-orange-500" />
-                      </div>
-                      <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                        {backupData.tiers?.db_15m?.count ?? 0} / {backupData.tiers?.db_15m?.retention_max ?? 30}
-                      </div>
-                      <div className="text-[11px] font-mono text-emerald-500 font-semibold">
-                        24h Runs: {backupData.tiers?.db_15m?.last_24h_count ?? 0} &bull; {((backupData.tiers?.db_15m?.latest_size_bytes ?? 0) / 1024).toFixed(0)} KB
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate" title={backupData.tiers?.db_15m?.latest_time_utc || ""}>
-                        Last: {backupData.tiers?.db_15m?.latest_time_utc ? new Date(backupData.tiers.db_15m.latest_time_utc).toLocaleString() : "—"}
-                      </div>
-                    </div>
-
-                    {/* Daily Files Backup */}
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1.5">
-                      <div className="flex justify-between items-center text-[11px] text-slate-400">
-                        <span>Daily Files &amp; Configs</span>
-                        <FileCheck className="w-4 h-4 text-cyan-500" />
-                      </div>
-                      <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                        {backupData.tiers?.files_daily?.count ?? 0} / {backupData.tiers?.files_daily?.retention_max ?? 7} Days
-                      </div>
-                      <div className="text-[11px] font-mono text-cyan-500 font-semibold">
-                        Latest: {((backupData.tiers?.files_daily?.latest_size_bytes ?? 0) / (1024 * 1024)).toFixed(1)} MB
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate">
-                        Last: {backupData.tiers?.files_daily?.latest_time_utc ? new Date(backupData.tiers.files_daily.latest_time_utc).toLocaleString() : "—"}
-                      </div>
-                    </div>
-
-                    {/* Daily Plesk Archive */}
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1.5">
-                      <div className="flex justify-between items-center text-[11px] text-slate-400">
-                        <span>Plesk Domain Backups</span>
-                        <Server className="w-4 h-4 text-purple-400" />
-                      </div>
-                      <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                        {backupData.tiers?.plesk_daily?.count ?? 0}D / {backupData.tiers?.plesk_weekly?.count ?? 0}W / {backupData.tiers?.plesk_monthly?.count ?? 0}M
-                      </div>
-                      <div className="text-[11px] font-mono text-purple-400 font-semibold">
-                        Latest: {((backupData.tiers?.plesk_daily?.latest_size_bytes ?? 0) / (1024 * 1024)).toFixed(1)} MB
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate">
-                        Last: {backupData.tiers?.plesk_daily?.latest_time_utc ? new Date(backupData.tiers.plesk_daily.latest_time_utc).toLocaleString() : "—"}
-                      </div>
-                    </div>
-
-                    {/* Vault Disk & Health */}
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-1.5">
-                      <div className="flex justify-between items-center text-[11px] text-slate-400">
-                        <span>Server Disk &amp; Health</span>
-                        <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                      </div>
-                      <div className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                        {backupData.health?.disk_free_gb ?? "—"} GB Free
-                      </div>
-                      <div className={`text-[11px] font-mono font-semibold ${backupData.health?.errors_detected > 0 ? "text-rose-500" : "text-emerald-500"}`}>
-                        {backupData.health?.errors_detected > 0 ? `${backupData.health.errors_detected} Errors Detected` : "0 Errors • SHA-256 Clean"}
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono truncate">
-                        Used: {backupData.health?.disk_used_pct ?? 0}% of {backupData.health?.disk_total_gb ?? 0} GB
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Protected Databases, Encryption & Staging Recovery Verification Row */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-2.5 lg:col-span-2">
-                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/5 pb-2">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                          <Database className="w-3.5 h-3.5 text-orange-500" />
-                          <span>Protected Databases (Daily 24h Consistent Snapshots)</span>
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400">
-                          {backupLastSync ? `UI Synced: ${backupLastSync}` : ""}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                        <div className="p-3 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1.5">
-                          <div className="text-[10px] font-mono uppercase font-bold text-emerald-500">MongoDB (v7.0.48)</div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {(backupData.covered_databases?.mongodb || []).map((dbName: string) => (
-                              <span key={dbName} className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                                {dbName}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="p-3 rounded-[4px] bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/10 space-y-1.5">
-                          <div className="text-[10px] font-mono uppercase font-bold text-cyan-500">MariaDB (10.6.23)</div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {(backupData.covered_databases?.mariadb || []).map((dbName: string) => (
-                              <span key={dbName} className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-cyan-500/10 text-cyan-500 border border-cyan-500/20">
-                                {dbName}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Security & Latest Staging Recovery Card */}
-                    <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-2.5">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-100 dark:border-white/5 pb-2">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>Security &amp; Last Recovery Test</span>
-                      </div>
-                      <div className="space-y-1.5 text-[11px] font-mono">
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Encryption:</span>
-                          <span className="text-slate-900 dark:text-white font-semibold">{backupData.security?.encryption}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Storage Vault:</span>
-                          <span className="text-emerald-500 font-semibold">
-                            {backupData.health?.remote_configured ? "LOCAL + REMOTE ACTIVE" : "LOCAL ENCRYPTED (0700)"}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Deploy Snaps:</span>
-                          <span className="text-slate-900 dark:text-white font-semibold">{backupData.tiers?.deploy_snapshots?.count ?? 0} saved</span>
-                        </div>
-                      </div>
-                      {backupData.last_staging_test && (
-                        <div className="p-2.5 rounded-[4px] bg-emerald-500/5 border border-emerald-500/20 text-[10px] space-y-0.5">
-                          <div className="font-bold text-emerald-500 flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Staging Test: {backupData.last_staging_test.status}</span>
-                          </div>
-                          <div className="text-slate-500 dark:text-slate-400">{backupData.last_staging_test.message}</div>
-                          <div className="text-slate-400 font-mono">
-                            {backupData.last_staging_test.timestamp ? new Date(backupData.last_staging_test.timestamp).toLocaleString() : ""}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Live Audit Stream of Backup Executions */}
-                  <div className="p-4 rounded-[4px] bg-white dark:bg-[#0c1222]/90 border border-slate-200/80 dark:border-white/10 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-orange-500" />
-                        <span>Live Backup &amp; Verification Stream (Last 30 Events)</span>
-                      </h3>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        Feed Generated: {backupData.generated_at_utc ? new Date(backupData.generated_at_utc).toLocaleString() : "—"}
-                      </span>
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs font-mono">
-                        <thead className="bg-slate-100 dark:bg-black/30 text-slate-600 dark:text-slate-400 uppercase text-[10px] border-b border-slate-200 dark:border-white/10">
-                          <tr>
-                            <th className="py-2 px-3">Time</th>
-                            <th className="py-2 px-3">Event Type</th>
-                            <th className="py-2 px-3">Archive File</th>
-                            <th className="py-2 px-3">Size</th>
-                            <th className="py-2 px-3">SHA-256</th>
-                            <th className="py-2 px-3">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                          {(backupData.recent_events || [])
-                            .filter((ev: any) => ev.status !== "SKIPPED_UNCONFIGURED")
-                            .map((ev: any, idx: number) => (
-                            <tr key={`${ev.timestamp}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-white/[0.03] transition">
-                              <td className="py-2 px-3 text-slate-500 whitespace-nowrap">
-                                {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "—"}
-                              </td>
-                              <td className="py-2 px-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">{ev.event}</td>
-                              <td className="py-2 px-3 text-slate-600 dark:text-slate-300 max-w-[240px] truncate" title={ev.message}>
-                                {ev.file_name || ev.message}
-                              </td>
-                              <td className="py-2 px-3 text-slate-500 whitespace-nowrap">
-                                {ev.size_bytes > 0
-                                  ? ev.size_bytes > 1048576
-                                    ? `${(ev.size_bytes / 1048576).toFixed(1)} MB`
-                                    : `${(ev.size_bytes / 1024).toFixed(0)} KB`
-                                  : "—"}
-                              </td>
-                              <td className="py-2 px-3 text-slate-400 whitespace-nowrap">
-                                {ev.sha256 ? `${ev.sha256.slice(0, 12)}...` : "—"}
-                              </td>
-                              <td className="py-2 px-3 whitespace-nowrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded-[4px] text-[10px] font-bold ${
-                                    ev.status === "SUCCESS"
-                                      ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20"
-                                      : ev.status === "SKIPPED_UNCONFIGURED"
-                                      ? "bg-slate-500/10 text-slate-400 border border-slate-500/20"
-                                      : "bg-rose-500/10 text-rose-500 border border-rose-500/20"
-                                  }`}
-                                >
-                                  {ev.status}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
+            <BackupsPanel
+              backupData={backupData}
+              backupFeedAvailable={backupFeedAvailable}
+              backupFeedReason={backupFeedReason}
+              backupLoading={backupLoading}
+              backupAutoPoll={backupAutoPoll}
+              backupLastSync={backupLastSync}
+              setBackupAutoPoll={setBackupAutoPoll}
+              loadBackupStatus={loadBackupStatus}
+            />
           )}
-
         </main>
       </div>
 
-      {/* Clickable Staff Account Inspection & Permission Assignment Drawer */}
       {selectedStaffForModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
           <div className="w-full max-w-xl rounded-[4px] bg-white dark:bg-[#0c1222] border border-slate-200 dark:border-white/10 p-6 space-y-5 shadow-2xl text-slate-900 dark:text-white">

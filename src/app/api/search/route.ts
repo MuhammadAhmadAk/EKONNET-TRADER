@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDatabase } from "@/lib/mongodb";
 import { verifyAuthToken, AUTH_ADMIN_COOKIE_NAME, AUTH_COOKIE_NAME } from "@/lib/jwt";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,13 @@ const PLATFORM_CATALOG = [
 
 export async function GET(req: NextRequest) {
   try {
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "public.search",
+      limit: 40,
+      windowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
+
     const { searchParams } = new URL(req.url);
     const q = (searchParams.get("q") || "").trim().toLowerCase();
     const category = (searchParams.get("category") || "all").trim().toLowerCase();

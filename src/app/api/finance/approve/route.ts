@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { approveDeposit } from "@/lib/services/ledgerService";
 import { requireAdminPermission } from "@/lib/permissionsServer";
 import { getClientMeta } from "@/lib/requestMeta";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -10,8 +11,18 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "finance.approve",
+      limit: 20,
+      windowMs: 60_000,
+      account: auth.session.userId,
+      accountLimit: 10,
+      accountWindowMs: 60_000,
+    });
+    if (limited.response) return limited.response;
+
     const body = await req.json();
-    const { depositId } = body;
+    const { depositId, manualVerificationConfirmed, manualVerificationNote } = body;
 
     if (!depositId) {
       return NextResponse.json(
@@ -20,8 +31,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (manualVerificationNote !== undefined && typeof manualVerificationNote !== "string") {
+      return NextResponse.json(
+        { error: "manualVerificationNote must be text." },
+        { status: 400 }
+      );
+    }
+
     const staffDisplayName = auth.session.fullName || auth.session.username || "Compliance Officer";
-    const result = await approveDeposit(depositId, staffDisplayName, getClientMeta(req));
+    const result = await approveDeposit(
+      depositId,
+      staffDisplayName,
+      getClientMeta(req),
+      {
+        confirmed: manualVerificationConfirmed === true,
+        note: manualVerificationNote,
+      }
+    );
 
     if (!result.success) {
       return NextResponse.json(

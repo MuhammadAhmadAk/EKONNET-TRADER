@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { verifyAuthToken, signAuthToken, AUTH_COOKIE_NAME } from "@/lib/jwt";
 import { getUserById } from "@/lib/dbService";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,16 @@ export async function GET(request: Request) {
     if (!payload || !payload.userId) {
       return NextResponse.json({ error: "Invalid session" }, { status: 401 });
     }
+
+    const limited = await enforceRequestRateLimit(request, {
+      scope: "kyc.ticket",
+      limit: 10,
+      windowMs: 60_000,
+      account: payload.userId,
+      accountLimit: 5,
+      accountWindowMs: 10 * 60_000,
+    });
+    if (limited.response) return limited.response;
 
     const user = await getUserById(payload.userId);
     if (!user) {

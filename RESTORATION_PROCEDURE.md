@@ -95,3 +95,21 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in <backup>.tar.gz.enc -pass p
    plesk bin pleskrestore --restore /tmp/ekonnet_restore.tar -level domains -filter list:ekonnet.com
    rm -f /tmp/ekonnet_restore.tar
    ```
+
+---
+
+## 7. Key Versioning, Rotation & Historical Recovery (P1-09)
+1. **Preserve historical key**: Before rotating, copy `/root/.backup_keys/aes256.key` to `/root/.backup_keys/aes256.key.v1` (`chmod 600`). Never delete `v1` until all `v1`-encrypted archives are expired or re-encrypted.
+2. **Generate new active key (`v2`)**:
+   ```bash
+   openssl rand -base64 48 > /root/.backup_keys/aes256.key.v2
+   chmod 600 /root/.backup_keys/aes256.key.v2
+   ln -sfn /root/.backup_keys/aes256.key.v2 /root/.backup_keys/aes256.key
+   ```
+3. **Verify**: Run `ekonnet-backup-now rotation_test` and `/opt/ekonnet-backup-system/stage_restore_test.sh` to confirm new backups decrypt with `aes256.key` (`v2`) and historical backups decrypt with `aes256.key.v1`.
+
+---
+
+## 8. Off-Site Backup Synchronization (P1-14)
+- Script: `scripts/offsite-backup-sync.sh` (uses `rclone sync --checksum` + `rclone check --one-way` + JSONL audit logging).
+- Requires configuring the authorized `rclone` remote (`ekonnet_offsite`) on the VPS.

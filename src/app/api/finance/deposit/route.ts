@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { submitDepositRequest } from "@/lib/services/ledgerService";
 import { getSessionPayload } from "@/lib/session";
+import { enforceRequestRateLimit } from "@/lib/rateLimitGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,16 @@ export async function POST(req: NextRequest) {
         { status: 401 }
       );
     }
+
+    const limited = await enforceRequestRateLimit(req, {
+      scope: "finance.deposit",
+      limit: 10,
+      windowMs: 10 * 60 * 1000,
+      account: session.userId,
+      accountLimit: 5,
+      accountWindowMs: 60 * 60 * 1000,
+    });
+    if (limited.response) return limited.response;
 
     const body = await req.json();
     const { amount, currency, paymentRail, transactionRef, slipBase64 } = body;
